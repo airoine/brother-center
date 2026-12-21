@@ -1,4 +1,4 @@
-"""Gestion de l'impression, des capacités matérielles et de la file d'attente via CUPS."""
+"""CUPS printing, hardware capabilities, and job queue management."""
 
 from __future__ import annotations
 
@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Optional
 
 from PIL import Image, ImageDraw, ImageFont
+
+from brother_center.i18n import tr
 
 try:
     import cups
@@ -28,8 +30,8 @@ class PrinterCapabilities:
 @dataclass
 class PrintOptions:
     copies: int = 1
-    page_ranges: str = ""              # ex: "1-3,5"
-    color_mode: str = "color"          # "color" ou "monochrome"
+    page_ranges: str = ""              # e.g. "1-3,5"
+    color_mode: str = "color"          # "color" or "monochrome"
     sides: str = "one-sided"           # "one-sided", "two-sided-long-edge", "two-sided-short-edge"
     media: str = "iso_a4_210x297mm"    # A4, A5, Letter...
     media_type: str = "Stationery"     # Stationery, PhotographicGlossy, Envelope, Labels...
@@ -48,25 +50,20 @@ class PrintJob:
     created_at: str
 
 
-JOB_STATES = {
-    3: "En attente",
-    4: "Suspendu",
-    5: "En cours",
-    6: "Arrêté",
-    7: "Annulé",
-    8: "Abandonné",
-    9: "Terminé",
-}
+def _job_state_label(state: int) -> str:
+    if 3 <= state <= 9:
+        return tr(f"job.state_{state}")
+    return str(state)
 
 
 def _conn():
     if cups is None:
-        raise RuntimeError("Le module python3-cups n'est pas installé.")
+        raise RuntimeError(tr("printer.err_no_pycups"))
     return cups.Connection()
 
 
 def get_printer_capabilities(printer_name: str) -> PrinterCapabilities:
-    """Interroge CUPS pour connaître les capacités réelles (couleur, recto-verso) du modèle."""
+    """Query CUPS for the printer's real capabilities (color, duplex)."""
     caps = PrinterCapabilities()
     if cups is None or not printer_name:
         return caps
@@ -116,10 +113,10 @@ def build_cups_options(opts: PrintOptions) -> dict[str, str]:
 
 
 def print_file(printer_name: str, file_path: str, opts: PrintOptions, title: Optional[str] = None) -> int:
-    """Envoie un fichier à l'imprimante CUPS et retourne l'ID du travail."""
+    """Send a file to the CUPS printer and return the job ID."""
     path = Path(file_path)
     if not path.is_file():
-        raise FileNotFoundError(f"Fichier introuvable : {file_path}")
+        raise FileNotFoundError(tr("printer.err_file_not_found", path=file_path))
     conn = _conn()
     job_title = title or path.name
     cups_opts = build_cups_options(opts)
@@ -127,7 +124,7 @@ def print_file(printer_name: str, file_path: str, opts: PrintOptions, title: Opt
 
 
 def list_jobs(printer_name: str = "", include_completed: bool = False) -> list[PrintJob]:
-    """Liste les travaux d'impression actifs (ou récents)."""
+    """List active (or recent) print jobs."""
     if cups is None:
         return []
     try:
@@ -149,9 +146,9 @@ def list_jobs(printer_name: str = "", include_completed: bool = False) -> list[P
         jobs.append(
             PrintJob(
                 job_id=int(job_id),
-                title=str(info.get("job-name", f"Document #{job_id}")),
+                title=str(info.get("job-name", tr("job.default_title", job_id=job_id))),
                 state=state,
-                state_label=JOB_STATES.get(state, str(state)),
+                state_label=_job_state_label(state),
                 size_kb=int(info.get("job-k-octets", 0)),
                 printer_name=p_name or printer_name,
                 created_at=created,
@@ -178,8 +175,8 @@ def resume_printer(printer_name: str) -> None:
 
 
 def generate_color_test_page(printer_name: str, ip: Optional[str] = None, color_supported: bool = True) -> Path:
-    """Génère une page de test A4 en PDF (CMJN pour couleur ou dégradé de gris pour monochrome)."""
-    w, h = 1240, 1754  # A4 à 150 DPI
+    """Generate an A4 PDF test page (CMYK bars for color printers, grayscale for monochrome)."""
+    w, h = 1240, 1754  # A4 at 150 DPI
     img = Image.new("RGB", (w, h), "white")
     draw = ImageDraw.Draw(img)
 
@@ -194,21 +191,26 @@ def generate_color_test_page(printer_name: str, ip: Optional[str] = None, color_
 
     draw.rectangle([60, 60, w - 60, h - 60], outline="#333333", width=3)
 
-    title_txt = "Brother Center — Page de test CMJN" if color_supported else "Brother Center — Page de test"
+    title_txt = tr("testpage.title_color") if color_supported else tr("testpage.title_mono")
     draw.text((110, 110), title_txt, fill="#111111", font=font_title)
-    now_str = datetime.datetime.now().strftime("%d/%m/%Y à %H:%M:%S")
-    draw.text((110, 180), f"Imprimante : {printer_name}   |   IP : {ip or 'locale / USB'}", fill="#444444", font=font_sub)
-    draw.text((110, 222), f"Date : {now_str}", fill="#666666", font=font_small)
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    draw.text(
+        (110, 180),
+        tr("testpage.meta", printer=printer_name, ip=ip or tr("testpage.local_usb")),
+        fill="#444444",
+        font=font_sub,
+    )
+    draw.text((110, 222), tr("testpage.date", date=now_str), fill="#666666", font=font_small)
 
     bars = (
         [
-            ("Noir (BK)", (20, 20, 20)),
-            ("Cyan (C)", (0, 174, 239)),
-            ("Magenta (M)", (236, 0, 140)),
-            ("Jaune (Y)", (255, 220, 0)),
+            (f"{tr('toner.BK')} (BK)", (20, 20, 20)),
+            (f"{tr('toner.C')} (C)", (0, 174, 239)),
+            (f"{tr('toner.M')} (M)", (236, 0, 140)),
+            (f"{tr('toner.Y')} (Y)", (255, 220, 0)),
         ]
         if color_supported
-        else [("Noir / Niveaux de gris (BK)", (20, 20, 20))]
+        else [(tr("testpage.mono_bar"), (20, 20, 20))]
     )
     y = 320
     for label, rgb in bars:
@@ -227,18 +229,13 @@ def generate_color_test_page(printer_name: str, ip: Optional[str] = None, color_
         y += 165
 
     y += 40
-    draw.text((110, y), "Test de finesse et d'alignement :", fill="#111111", font=font_sub)
+    draw.text((110, y), tr("testpage.alignment"), fill="#111111", font=font_sub)
     y += 50
     for i in range(1, 6):
         draw.line([(110, y), (w - 110, y)], fill="#000000", width=i)
         y += 28
 
-    draw.text(
-        (110, h - 135),
-        "Généré par Brother Center — Vérification des consommables et de la netteté.",
-        fill="#666666",
-        font=font_small,
-    )
+    draw.text((110, h - 135), tr("testpage.footer"), fill="#666666", font=font_small)
 
     tmp = Path(tempfile.gettempdir()) / "brother_center_test_page.pdf"
     img.save(str(tmp), "PDF", resolution=150.0)
@@ -248,4 +245,4 @@ def generate_color_test_page(printer_name: str, ip: Optional[str] = None, color_
 def print_test_page(printer_name: str, ip: Optional[str] = None, color_supported: bool = True) -> int:
     pdf_path = generate_color_test_page(printer_name, ip=ip, color_supported=color_supported)
     mode = "color" if color_supported else "monochrome"
-    return print_file(printer_name, str(pdf_path), PrintOptions(color_mode=mode), title="Page de test Brother Center")
+    return print_file(printer_name, str(pdf_path), PrintOptions(color_mode=mode), title=tr("testpage.job_title"))

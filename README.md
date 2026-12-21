@@ -1,32 +1,34 @@
 # Brother Center
 
-Utilitaire graphique tout-en-un en **GTK 4 / Libadwaita** pour gérer les imprimantes multifonctions réseau **Brother** sous **Ubuntu (24.04 / 26.04 LTS)** et distributions basées sur Debian — une alternative Linux légère et native à *Brother iPrint&Scan*.
+An all-in-one **GTK 4 / Libadwaita** desktop utility for managing **Brother** network and USB multifunction printers on **Ubuntu (24.04 / 26.04 LTS)** and Debian-based Linux distributions — a clean, native Linux alternative to *Brother iPrint&Scan*.
 
-## Fonctionnalités
+**Available languages:** English (`en`), Français (`fr`), Español (`es`), Deutsch (`de`) — automatically follows your system language, with an optional override in Settings.
 
-* **Tableau de bord temps réel** : état de l'imprimante (message LCD, état Veille / Prête / Impression, temps de fonctionnement), niveaux précis des consommables (toners CMJN ou monochrome, cartouches d'encre) via IPP direct, file d'attente CUPS (annulation de travaux, pause/reprise), génération de page de test et accès en un clic à l'interface Web intégrée de l'imprimante.
-* **Impression complète** : sélection multiple ou glisser-déposer (PDF, PNG, JPEG, TXT), nombre de copies, plage de pages, couleur / niveaux de gris, recto-verso (bord long / court), format et type de support, mise à l'échelle et orientation. Les options s'adaptent automatiquement aux capacités réelles de votre imprimante (monochrome, recto-verso).
-* **Numérisation & Photocopie** : prise en charge **AirScan / eSCL** (sans pilote) et des pilotes officiels Brother (**brscan3 / brscan4 / brscan5**, réseau et USB), vitre ou **chargeur automatique ADF (multi-pages)**, aperçu intégré, rotation ±90°, suppression de page, export **PDF multi-pages / PNG / JPEG** et **photocopie directe**.
-* **Paramètres & Diagnostics** : auto-détection réseau ou configuration manuelle (imprimante CUPS, IP fixe, scanner), actualisation automatique des niveaux et vérification des dépendances système.
+## Features
 
-## Compatibilité
+* **Real-time Dashboard**: live printer status (LCD message, Ready / Sleep / Printing state, uptime), color-coded toner/ink supply bars via direct IPP, CUPS print queue (cancel jobs, pause/resume), CMYK/monochrome test page generator, and one-click access to the printer's embedded Web Interface.
+* **Full-Featured Printing**: multi-file picker and drag-and-drop (PDF, PNG, JPEG, TXT), copies, page ranges, color / grayscale, duplex (long/short edge), paper size & media type, scaling, and orientation — automatically adapted to your printer's actual capabilities.
+* **Scanning & Direct Photocopy**: works with **AirScan / eSCL** (driverless) as well as official Brother drivers (**brscan3 / brscan4 / brscan5**, network & USB), Flatbed and **ADF multi-page batch scanning**, built-in preview, ±90° rotation, page removal, **multi-page PDF / PNG / JPEG export**, and one-click **Photocopy**.
+* **Settings & Diagnostics**: automatic network discovery or fixed IP override, interface language selector, auto-refresh interval, default scan folder, and system tool diagnostics.
 
-* **Systèmes** : Ubuntu 24.04 LTS, Ubuntu 26.04 LTS, Debian 12/13, Linux Mint 22+ et dérivés Debian/GNOME.
-* **Imprimantes** : conçu et testé pour les multifonctions réseau Brother récents (séries `DCP-L`, `MFC-L`, `HL-L`, `DCP-J`, `MFC-J` compatibles **IPP Everywhere** / **AirPrint** / **eSCL**), et compatible avec les modèles plus anciens via CUPS et `brscan4`/`brscan5`.
+## Compatibility
+
+* **Operating Systems**: Ubuntu 24.04 LTS, Ubuntu 26.04 LTS, Debian 12/13, Linux Mint 22+, and derivatives.
+* **Printers**: designed for modern Brother network multifunction printers (`DCP-L`, `MFC-L`, `HL-L`, `DCP-J`, `MFC-J` series supporting **IPP Everywhere** / **AirPrint** / **eSCL**), and compatible with older models via CUPS and `brscan3`/`brscan4`/`brscan5`.
 
 ## Installation
 
-### 1. Depuis les Releases GitHub (recommandé)
+### 1. From GitHub Releases (recommended)
 
-Téléchargez le dernier fichier `.deb` depuis la page [Releases](https://github.com/airoine/brother-center/releases), puis installez-le :
+Download the latest `.deb` package from [Releases](https://github.com/airoine/brother-center/releases), then install it:
 
 ```bash
 sudo apt install ./brother-center_*_all.deb
 ```
 
-L'application apparaît ensuite dans votre menu d'applications sous le nom **Brother Center** (ou se lance en ligne de commande via `brother-center`).
+**Brother Center** will appear in your application launcher (or start it from a terminal with `brother-center`).
 
-### 2. Depuis les sources
+### 2. From Source
 
 ```bash
 git clone https://github.com/airoine/brother-center.git
@@ -35,37 +37,36 @@ cd brother-center
 sudo apt install ./dist/brother-center_*_all.deb
 ```
 
-Ou lancer directement sans installer le paquet :
+Or run directly without installing the package:
 
 ```bash
 ./bin/brother-center
 ```
 
-## Dépendances système
+## Translations
 
-Installées automatiquement lors de l'installation du `.deb` :
+Translations live as standalone JSON files in [`brother_center/locales/`](brother_center/locales/):
+
+* [`en.json`](brother_center/locales/en.json) — English (fallback)
+* [`fr.json`](brother_center/locales/fr.json) — Français
+* [`es.json`](brother_center/locales/es.json) — Español
+* [`de.json`](brother_center/locales/de.json) — Deutsch
+
+To improve an existing translation or add a new language:
+1. Copy `brother_center/locales/en.json` to `brother_center/locales/<iso_code>.json` (e.g. `it.json`, `pt.json`, `nl.json`).
+2. Update `"_language_name"` to the native language name and translate all values while keeping `{placeholders}` intact.
+3. Run `python3 -m unittest discover -s tests -v` to verify key and placeholder parity, then open a Pull Request!
+
+New locale files are discovered automatically at runtime and appear in **Settings → Interface language**.
+
+## System Dependencies
+
+Installed automatically by `apt` when installing the `.deb`:
 
 `python3`, `python3-gi`, `gir1.2-gtk-4.0`, `gir1.2-adw-1`, `python3-cups`, `python3-pil`, `cups-ipp-utils`, `sane-utils`, `sane-airscan`.
 
-## Tests & Développement
+## License
 
-Exécuter la suite de tests unitaires (hors-ligne, sans imprimante physique requise) :
+Licensed under the [GNU General Public License v3.0](LICENSE).
 
-```bash
-python3 -m unittest discover -s tests -v
-```
-
-Valider le fichier `.desktop` et construire le paquet `.deb` :
-
-```bash
-desktop-file-validate data/brother-center.desktop
-./build-deb.sh
-```
-
-Consultez [CONTRIBUTING.md](CONTRIBUTING.md) pour contribuer au projet.
-
-## Licence
-
-Distribué sous licence [GNU GPL v3.0](LICENSE).
-
-> *Brother Center est un projet indépendant open-source et n'est ni affilié ni approuvé par Brother Industries, Ltd.*
+> *Brother Center is an independent open-source project and is not affiliated with or endorsed by Brother Industries, Ltd.*

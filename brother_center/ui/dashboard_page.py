@@ -1,4 +1,4 @@
-"""Onglet Tableau de bord : état imprimante, niveaux des toners CMJN et file d'attente."""
+"""Dashboard tab: printer status, supply levels, quick actions, and CUPS queue."""
 
 from __future__ import annotations
 
@@ -11,12 +11,13 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gio, GLib, Gtk
 
+from brother_center.i18n import tr
 from brother_center.ipp_client import PrinterStatus, TonerInfo, format_uptime, translate_reason
 from brother_center.printer import PrintJob, PrinterCapabilities, cancel_job, list_jobs, pause_printer, print_test_page, resume_printer
 
 
 class TonerBarRow(Gtk.Box):
-    """Jauge visuelle colorée pour une cartouche de toner (Noir, Cyan, Magenta, Jaune)."""
+    """Colored progress bar for a single toner / ink cartridge."""
 
     def __init__(self, toner: TonerInfo) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -33,7 +34,7 @@ class TonerBarRow(Gtk.Box):
         name_lbl.add_css_class("heading")
         name_lbl.set_hexpand(True)
 
-        pct_text = f"{toner.level} %" if toner.level >= 0 else "Inconnu"
+        pct_text = f"{toner.level} %" if toner.level >= 0 else tr("dashboard.level_unknown")
         pct_lbl = Gtk.Label(label=pct_text, xalign=1)
         pct_lbl.add_css_class("numeric")
         if toner.is_low:
@@ -44,7 +45,7 @@ class TonerBarRow(Gtk.Box):
         header.append(dot)
         header.append(name_lbl)
         if toner.is_low:
-            warn = Gtk.Label(label="Faible")
+            warn = Gtk.Label(label=tr("dashboard.toner_low"))
             warn.add_css_class("status-pill")
             warn.add_css_class("pill-warning")
             header.append(warn)
@@ -73,7 +74,7 @@ class TonerBarRow(Gtk.Box):
 
 
 class DashboardPage(Gtk.ScrolledWindow):
-    """Tableau de bord principal : statut, toners, actions rapides et file CUPS."""
+    """Main dashboard: printer identity, supplies, quick actions, and CUPS queue."""
 
     def __init__(
         self,
@@ -102,7 +103,7 @@ class DashboardPage(Gtk.ScrolledWindow):
         clamp.set_child(root)
         self.set_child(clamp)
 
-        # --- Carte d'identité & statut imprimante ---
+        # --- Printer hero card ---
         hero = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         hero.add_css_class("card")
         hero.add_css_class("hero-card")
@@ -114,14 +115,14 @@ class DashboardPage(Gtk.ScrolledWindow):
 
         title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         title_box.set_hexpand(True)
-        self._model_lbl = Gtk.Label(label="Recherche de l'imprimante...", xalign=0)
+        self._model_lbl = Gtk.Label(label=tr("dashboard.searching_printer"), xalign=0)
         self._model_lbl.add_css_class("title-2")
-        self._meta_lbl = Gtk.Label(label="Interrogation du réseau et de CUPS...", xalign=0)
+        self._meta_lbl = Gtk.Label(label=tr("dashboard.querying_network"), xalign=0)
         self._meta_lbl.add_css_class("dim-label")
         title_box.append(self._model_lbl)
         title_box.append(self._meta_lbl)
 
-        self._status_pill = Gtk.Label(label="Connexion...")
+        self._status_pill = Gtk.Label(label=tr("dashboard.connecting"))
         self._status_pill.set_valign(Gtk.Align.CENTER)
         self._status_pill.add_css_class("status-pill")
         self._status_pill.add_css_class("pill-neutral")
@@ -140,7 +141,6 @@ class DashboardPage(Gtk.ScrolledWindow):
         self._alert_box.append(self._alert_lbl)
         hero.append(self._alert_box)
 
-        # Boutons d'actions rapides
         actions = Gtk.FlowBox()
         actions.set_selection_mode(Gtk.SelectionMode.NONE)
         actions.set_column_spacing(8)
@@ -148,11 +148,11 @@ class DashboardPage(Gtk.ScrolledWindow):
         actions.set_homogeneous(False)
         actions.set_max_children_per_line(6)
 
-        self._btn_refresh = self._make_action_btn("Actualiser", "view-refresh-symbolic", self._handle_refresh_clicked)
-        self._btn_web = self._make_action_btn("Interface Web Brother", "web-browser-symbolic", self._handle_open_web)
-        self._btn_test = self._make_action_btn("Page de test CMJN", "document-print-symbolic", self._handle_test_page)
-        self._btn_pause = self._make_action_btn("Mettre en pause", "media-playback-pause-symbolic", self._handle_toggle_pause)
-        self._btn_cups = self._make_action_btn("CUPS local", "preferences-system-symbolic", self._handle_open_cups)
+        self._btn_refresh = self._make_action_btn(tr("dashboard.btn_refresh"), "view-refresh-symbolic", self._handle_refresh_clicked)
+        self._btn_web = self._make_action_btn(tr("dashboard.btn_web_ui"), "web-browser-symbolic", self._handle_open_web)
+        self._btn_test = self._make_action_btn(tr("dashboard.btn_test_page_color"), "document-print-symbolic", self._handle_test_page)
+        self._btn_pause = self._make_action_btn(tr("dashboard.btn_pause"), "media-playback-pause-symbolic", self._handle_toggle_pause)
+        self._btn_cups = self._make_action_btn(tr("dashboard.btn_cups"), "preferences-system-symbolic", self._handle_open_cups)
 
         for btn in (self._btn_refresh, self._btn_web, self._btn_test, self._btn_pause, self._btn_cups):
             actions.append(btn)
@@ -160,9 +160,9 @@ class DashboardPage(Gtk.ScrolledWindow):
         hero.append(actions)
         root.append(hero)
 
-        # --- Section Niveaux des toners ---
+        # --- Supply levels section ---
         toner_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        toner_title = Gtk.Label(label="Niveaux des consommables", xalign=0)
+        toner_title = Gtk.Label(label=tr("dashboard.supplies_title"), xalign=0)
         toner_title.add_css_class("title-4")
         toner_title.set_hexpand(True)
         self._toner_source_lbl = Gtk.Label(label="", xalign=1)
@@ -175,20 +175,20 @@ class DashboardPage(Gtk.ScrolledWindow):
         self._toner_grid = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self._toner_grid.add_css_class("card")
         self._toner_grid.add_css_class("toners-panel")
-        self._toner_placeholder = Gtk.Label(label="Chargement des niveaux de toner...")
+        self._toner_placeholder = Gtk.Label(label=tr("dashboard.supplies_loading"))
         self._toner_placeholder.add_css_class("dim-label")
         self._toner_placeholder.set_margin_top(12)
         self._toner_placeholder.set_margin_bottom(12)
         self._toner_grid.append(self._toner_placeholder)
         root.append(self._toner_grid)
 
-        # --- Section File d'attente d'impression ---
+        # --- Print queue section ---
         queue_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        queue_title = Gtk.Label(label="File d'attente d'impression", xalign=0)
+        queue_title = Gtk.Label(label=tr("dashboard.queue_title"), xalign=0)
         queue_title.add_css_class("title-4")
         queue_title.set_hexpand(True)
 
-        self._chk_completed = Gtk.CheckButton(label="Afficher l'historique récent")
+        self._chk_completed = Gtk.CheckButton(label=tr("dashboard.show_history"))
         self._chk_completed.connect("toggled", self._on_toggle_completed)
         queue_header.append(queue_title)
         queue_header.append(self._chk_completed)
@@ -215,7 +215,7 @@ class DashboardPage(Gtk.ScrolledWindow):
             first = box.get_first_child()
             lbl = first.get_next_sibling() if first else None
             if isinstance(lbl, Gtk.Label):
-                lbl.set_text("Page de test CMJN" if caps.color_supported else "Page de test")
+                lbl.set_text(tr("dashboard.btn_test_page_color") if caps.color_supported else tr("dashboard.btn_test_page"))
 
     def set_loading(self, loading: bool) -> None:
         self._btn_refresh.set_sensitive(not loading)
@@ -223,28 +223,31 @@ class DashboardPage(Gtk.ScrolledWindow):
     def update_status(self, status: PrinterStatus, jobs: list[PrintJob]) -> None:
         self._current_status = status
 
-        self._model_lbl.set_text(status.model or status.printer_name or "Imprimante Brother")
-        ip_str = status.ip or "IP non détectée"
-        cups_str = status.printer_name or "Non configurée dans CUPS"
-        uptime_str = f" • Allumée : {format_uptime(status.uptime_seconds)}" if status.uptime_seconds is not None else ""
-        self._meta_lbl.set_text(f"CUPS : {cups_str} • Réseau : {ip_str}{uptime_str}")
+        self._model_lbl.set_text(status.model or status.printer_name or tr("printer.default_model"))
+        ip_str = status.ip or tr("dashboard.ip_not_detected")
+        cups_str = status.printer_name or tr("dashboard.not_in_cups")
+        uptime_str = (
+            tr("dashboard.uptime_suffix", uptime=format_uptime(status.uptime_seconds))
+            if status.uptime_seconds is not None
+            else ""
+        )
+        self._meta_lbl.set_text(tr("dashboard.meta_line", cups=cups_str, ip=ip_str, uptime=uptime_str))
 
-        # Pastille d'état
         for cls in ("pill-ok", "pill-sleep", "pill-warning", "pill-error", "pill-neutral"):
             self._status_pill.remove_css_class(cls)
         self._status_pill.set_text(status.state_label)
+        low_lbl = status.state_label.lower()
         if not status.online:
             self._status_pill.add_css_class("pill-error")
         elif status.state == "processing":
             self._status_pill.add_css_class("pill-warning")
-        elif "veille" in status.state_label.lower() or "sleep" in status.state_label.lower():
+        elif any(k in low_lbl for k in ("veille", "sleep", "reposo", "ruhezustand", "standby")):
             self._status_pill.add_css_class("pill-sleep")
         elif status.state == "stopped":
             self._status_pill.add_css_class("pill-error")
         else:
             self._status_pill.add_css_class("pill-ok")
 
-        # Bouton pause/reprise
         paused = status.state == "stopped"
         box = self._btn_pause.get_child()
         if isinstance(box, Gtk.Box):
@@ -253,13 +256,12 @@ class DashboardPage(Gtk.ScrolledWindow):
                 child.set_from_icon_name("media-playback-start-symbolic" if paused else "media-playback-pause-symbolic")
             lbl = child.get_next_sibling() if child else None
             if isinstance(lbl, Gtk.Label):
-                lbl.set_text("Reprendre" if paused else "Mettre en pause")
+                lbl.set_text(tr("dashboard.btn_resume") if paused else tr("dashboard.btn_pause"))
 
         self._btn_web.set_sensitive(bool(status.web_url or status.supply_url))
         self._btn_test.set_sensitive(bool(status.printer_name))
         self._btn_pause.set_sensitive(bool(status.printer_name))
 
-        # Alertes éventuelles
         alerts = [translate_reason(r) for r in status.state_reasons]
         if status.error:
             alerts.append(status.error)
@@ -269,15 +271,13 @@ class DashboardPage(Gtk.ScrolledWindow):
         else:
             self._alert_box.set_visible(False)
 
-        # Source des données toners
         if status.source == "ipp_direct":
-            self._toner_source_lbl.set_text("Temps réel (IPP direct)")
+            self._toner_source_lbl.set_text(tr("dashboard.source_ipp_direct"))
         elif status.source == "cups_cache":
-            self._toner_source_lbl.set_text("Cache CUPS (imprimante en veille profonde ou IP inaccessible)")
+            self._toner_source_lbl.set_text(tr("dashboard.source_cups_cache"))
         else:
-            self._toner_source_lbl.set_text("Hors ligne")
+            self._toner_source_lbl.set_text(tr("dashboard.source_offline"))
 
-        # Barres de toner
         while child := self._toner_grid.get_first_child():
             self._toner_grid.remove(child)
 
@@ -285,7 +285,7 @@ class DashboardPage(Gtk.ScrolledWindow):
             for toner in status.toners:
                 self._toner_grid.append(TonerBarRow(toner))
         else:
-            empty = Gtk.Label(label="Aucune information de toner disponible pour cette imprimante.")
+            empty = Gtk.Label(label=tr("dashboard.supplies_empty"))
             empty.add_css_class("dim-label")
             empty.set_margin_top(12)
             empty.set_margin_bottom(12)
@@ -300,8 +300,8 @@ class DashboardPage(Gtk.ScrolledWindow):
 
         if not jobs:
             row = Adw.ActionRow(
-                title="Aucun travail d'impression",
-                subtitle="La file d'attente est vide." if not self._show_completed else "Aucun travail récent trouvé.",
+                title=tr("dashboard.no_jobs_title"),
+                subtitle=tr("dashboard.no_jobs_recent") if self._show_completed else tr("dashboard.no_jobs_empty"),
             )
             row.add_prefix(Gtk.Image.new_from_icon_name("emblem-ok-symbolic"))
             self._jobs_group.add(row)
@@ -311,13 +311,13 @@ class DashboardPage(Gtk.ScrolledWindow):
         for job in jobs:
             sub = f"#{job.job_id} • {job.state_label}"
             if job.size_kb:
-                sub += f" • {job.size_kb} Ko"
+                sub += f" • {job.size_kb} {tr('unit.kb')}"
             if job.created_at:
                 sub += f" • {job.created_at}"
             row = Adw.ActionRow(title=job.title, subtitle=sub)
             row.add_prefix(Gtk.Image.new_from_icon_name("document-print-symbolic"))
             if job.state in (3, 4, 5, 6):
-                cancel_btn = Gtk.Button(icon_name="process-stop-symbolic", tooltip_text="Annuler ce travail")
+                cancel_btn = Gtk.Button(icon_name="process-stop-symbolic", tooltip_text=tr("dashboard.cancel_job_tooltip"))
                 cancel_btn.set_valign(Gtk.Align.CENTER)
                 cancel_btn.add_css_class("flat")
                 cancel_btn.add_css_class("destructive-action")
@@ -351,7 +351,7 @@ class DashboardPage(Gtk.ScrolledWindow):
         if self._current_status:
             url = self._current_status.supply_url or self._current_status.web_url
         if not url and self._get_printer_ip():
-            url = f"http://{self._get_printer_ip()}/home/status.html"
+            url = f"http://{self._get_printer_ip()}/"
         if url:
             Gio.AppInfo.launch_default_for_uri(url, None)
 
@@ -364,7 +364,7 @@ class DashboardPage(Gtk.ScrolledWindow):
         printer_name = self._get_printer_name()
         ip = self._get_printer_ip()
         if not printer_name:
-            self._on_toast("Aucune imprimante CUPS sélectionnée.")
+            self._on_toast(tr("dashboard.toast_no_cups"))
             return
 
         color_ok = self._capabilities.color_supported
@@ -372,10 +372,10 @@ class DashboardPage(Gtk.ScrolledWindow):
         def worker() -> None:
             try:
                 job_id = print_test_page(printer_name, ip=ip, color_supported=color_ok)
-                GLib.idle_add(self._on_toast, f"Page de test envoyée (travail #{job_id}).")
+                GLib.idle_add(self._on_toast, tr("dashboard.toast_test_sent", job_id=job_id))
                 GLib.idle_add(self._on_refresh)
             except Exception as exc:
-                GLib.idle_add(self._on_toast, f"Erreur d'impression : {exc}")
+                GLib.idle_add(self._on_toast, tr("dashboard.toast_print_error", error=exc))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -389,14 +389,14 @@ class DashboardPage(Gtk.ScrolledWindow):
             try:
                 if is_paused:
                     resume_printer(printer_name)
-                    msg = "Imprimante reprise."
+                    msg = tr("dashboard.toast_resumed")
                 else:
                     pause_printer(printer_name)
-                    msg = "Imprimante mise en pause."
+                    msg = tr("dashboard.toast_paused")
                 GLib.idle_add(self._on_toast, msg)
                 GLib.idle_add(self._on_refresh)
             except Exception as exc:
-                GLib.idle_add(self._on_toast, f"Action CUPS refusée : {exc}")
+                GLib.idle_add(self._on_toast, tr("dashboard.toast_cups_denied", error=exc))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -404,9 +404,9 @@ class DashboardPage(Gtk.ScrolledWindow):
         def worker() -> None:
             try:
                 cancel_job(job_id)
-                GLib.idle_add(self._on_toast, f"Travail #{job_id} annulé.")
+                GLib.idle_add(self._on_toast, tr("dashboard.toast_job_cancelled", job_id=job_id))
                 GLib.idle_add(self._refresh_jobs_only)
             except Exception as exc:
-                GLib.idle_add(self._on_toast, f"Impossible d'annuler #{job_id} : {exc}")
+                GLib.idle_add(self._on_toast, tr("dashboard.toast_job_cancel_error", job_id=job_id, error=exc))
 
         threading.Thread(target=worker, daemon=True).start()

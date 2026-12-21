@@ -11,6 +11,8 @@ from typing import Callable, Optional
 
 from PIL import Image, ImageEnhance
 
+from brother_center.i18n import tr
+
 
 PAGE_FORMATS_MM: dict[str, tuple[float, float]] = {
     "A4": (210.0, 296.9),
@@ -76,7 +78,7 @@ class ScannerController:
 
     def _build_command(self, opts: ScanOptions, output_template: Path, is_batch: bool) -> list[str]:
         if not shutil.which("scanimage"):
-            raise RuntimeError("L'outil 'scanimage' (paquet sane-utils) est introuvable.")
+            raise RuntimeError(tr("scan.err_no_scanimage"))
 
         cmd = ["scanimage", "-d", opts.device, "--format=png", "--resolution", str(opts.dpi)]
 
@@ -146,7 +148,7 @@ class ScannerController:
 
         cmd = self._build_command(opts, target, is_batch=is_batch)
         if on_status:
-            on_status("Numérisation en cours..." if not is_batch else "Numérisation du chargeur automatique (ADF)...")
+            on_status(tr("scan.status_flatbed") if not is_batch else tr("scan.status_adf"))
 
         self._proc = subprocess.Popen(
             cmd,
@@ -159,7 +161,7 @@ class ScannerController:
         self._proc = None
 
         if self._cancelled:
-            raise ScanCancelledError("Numérisation annulée.")
+            raise ScanCancelledError(tr("scan.err_cancelled"))
 
         files = sorted(p for p in batch_dir.glob("page_*.png") if p.stat().st_size > 0)
 
@@ -169,12 +171,12 @@ class ScannerController:
             msg = (stderr or "").strip()
             low = msg.lower()
             if "out of documents" in low or "no documents" in low:
-                raise RuntimeError("Le chargeur automatique (ADF) est vide. Placez vos feuilles ou choisissez la vitre.")
+                raise RuntimeError(tr("scan.err_adf_empty"))
             if is_batch and ("unrecognized option" in low or "invalid argument" in low):
-                raise RuntimeError("Ce scanner ne semble pas disposer d'un chargeur automatique (ADF). Sélectionnez la vitre.")
+                raise RuntimeError(tr("scan.err_no_adf"))
             if rc != 0:
-                raise RuntimeError(msg or f"Échec de scanimage (code {rc}).")
-            raise RuntimeError("Aucune image n'a été produite par le scanner.")
+                raise RuntimeError(msg or tr("scan.err_scanimage_failed", code=rc))
+            raise RuntimeError(tr("scan.err_no_image"))
 
         pages: list[ScannedPage] = []
         for p in files:
@@ -194,7 +196,7 @@ def rotate_page_image(page: ScannedPage, delta_degrees: int) -> None:
 def export_pages_pdf(pages: list[ScannedPage], destination: Path) -> Path:
     """Exporte toutes les pages numérisées dans un seul fichier PDF."""
     if not pages:
-        raise ValueError("Aucune page à enregistrer.")
+        raise ValueError(tr("scan.err_no_pages"))
     images: list[Image.Image] = []
     try:
         for page in pages:
@@ -212,7 +214,7 @@ def export_pages_pdf(pages: list[ScannedPage], destination: Path) -> Path:
 def export_pages_images(pages: list[ScannedPage], destination: Path, fmt: str = "PNG") -> list[Path]:
     """Exporte les pages en PNG ou JPEG (ajoute _01, _02... si plusieurs pages)."""
     if not pages:
-        raise ValueError("Aucune page à enregistrer.")
+        raise ValueError(tr("scan.err_no_pages"))
     saved: list[Path] = []
     ext = ".jpg" if fmt.upper() == "JPEG" else ".png"
     stem = destination.stem

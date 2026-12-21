@@ -1,7 +1,10 @@
-"""Tests unitaires hors-ligne pour Brother Center (exécutables en CI GitHub Actions)."""
+"""Offline unit tests for Brother Center (runnable in GitHub Actions CI)."""
 
 from __future__ import annotations
 
+import json
+import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,7 +12,14 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from brother_center.discovery import _classify_scanner, _extract_valid_ipv4, BRSANE_LINE_RE
+from brother_center.discovery import BRSANE_LINE_RE, _classify_scanner, _extract_valid_ipv4
+from brother_center.i18n import (
+    LOCALES_DIR,
+    available_languages,
+    detect_system_language,
+    init_language,
+    tr,
+)
 from brother_center.ipp_client import (
     _build_toners,
     _clean_lang_tag,
@@ -45,8 +55,65 @@ SAMPLE_IPPTOOL = """
         marker-types (1setOf keyword) = toner,toner,toner,toner
 """
 
+PLACEHOLDER_RE = re.compile(r"\{([a-zA-Z0-9_]+)\}")
+
+
+class TestI18n(unittest.TestCase):
+    def tearDown(self) -> None:
+        init_language("en")
+
+    def test_required_locales_exist(self) -> None:
+        codes = {code for code, _ in available_languages()}
+        self.assertTrue({"en", "fr", "es", "de"}.issubset(codes))
+
+    def test_locale_key_and_placeholder_parity(self) -> None:
+        with (LOCALES_DIR / "en.json").open("r", encoding="utf-8") as fh:
+            en_data = json.load(fh)
+        en_keys = set(en_data.keys())
+
+        for code, _ in available_languages():
+            with (LOCALES_DIR / f"{code}.json").open("r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            keys = set(data.keys())
+            missing = en_keys - keys
+            extra = keys - en_keys
+            self.assertEqual(missing, set(), f"Missing keys in {code}.json: {sorted(missing)}")
+            self.assertEqual(extra, set(), f"Unexpected extra keys in {code}.json: {sorted(extra)}")
+            for k, en_val in en_data.items():
+                self.assertEqual(
+                    set(PLACEHOLDER_RE.findall(en_val)),
+                    set(PLACEHOLDER_RE.findall(data[k])),
+                    f"Placeholder mismatch for key '{k}' in {code}.json",
+                )
+
+    def test_detect_system_language(self) -> None:
+        cases = [
+            ({"LANG": "fr_FR.UTF-8"}, "fr"),
+            ({"LANG": "es_ES.UTF-8"}, "es"),
+            ({"LANG": "de_DE.UTF-8"}, "de"),
+            ({"LANG": "en_GB.UTF-8"}, "en"),
+            ({"LANG": "ja_JP.UTF-8"}, "en"),
+            ({"LANGUAGE": "de_AT:en", "LANG": "fr_FR.UTF-8"}, "de"),
+        ]
+        for env, expected in cases:
+            with patch.dict(os.environ, env, clear=True), patch("locale.getlocale", return_value=(None, None)):
+                self.assertEqual(detect_system_language(), expected)
+
+    def test_translation_lookup(self) -> None:
+        init_language("fr")
+        self.assertEqual(tr("tab.scan"), "Scanner")
+        init_language("es")
+        self.assertEqual(tr("tab.print"), "Imprimir")
+        init_language("de")
+        self.assertEqual(tr("tab.settings"), "Einstellungen")
+        init_language("en")
+        self.assertEqual(tr("tab.dashboard"), "Dashboard")
+
 
 class TestIppClient(unittest.TestCase):
+    def setUp(self) -> None:
+        init_language("fr")
+
     def test_parse_ipptool_output(self) -> None:
         attrs = _parse_ipptool_output(SAMPLE_IPPTOOL)
         self.assertEqual(attrs["printer-state"], "idle")
@@ -72,6 +139,9 @@ class TestIppClient(unittest.TestCase):
 
 
 class TestDiscovery(unittest.TestCase):
+    def setUp(self) -> None:
+        init_language("en")
+
     def test_extract_valid_ipv4(self) -> None:
         self.assertEqual(_extract_valid_ipv4("http://192.168.1.42:80/eSCL/"), "192.168.1.42")
         self.assertIsNone(_extract_valid_ipv4("http://127.0.0.1:631/printers/test"))
@@ -83,7 +153,7 @@ class TestDiscovery(unittest.TestCase):
         )
         self.assertEqual(
             _classify_scanner("brother5:net1;dev0", "Brother DCP-L3560CDW DCP-L3560CDW"),
-            ("brother5", "Brother DCP-L3560CDW (Pilote Brother)"),
+            ("brother5", "Brother DCP-L3560CDW (Brother Driver)"),
         )
         self.assertEqual(
             _classify_scanner("brother4:bus2;dev3", "Brother MFC-J491DW"),

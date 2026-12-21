@@ -11,10 +11,11 @@ CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / 
 CONFIG_FILE = CONFIG_DIR / "config.json"
 
 DEFAULT_CONFIG: dict[str, Any] = {
-    "printer_name": "",          # Vide = auto-détection (Brother en priorité)
-    "printer_ip": "",            # Vide = auto-détection réseau
-    "scanner_device": "",        # Vide = auto-détection (airscan en priorité)
-    "auto_refresh_seconds": 60,  # 0 = désactivé
+    "language": "auto",          # "auto" = system locale, or "en", "fr", "es", "de"
+    "printer_name": "",          # Empty = auto-detect (Brother first)
+    "printer_ip": "",            # Empty = network auto-detect
+    "scanner_device": "",        # Empty = auto-detect (airscan first)
+    "auto_refresh_seconds": 60,  # 0 = manual only
     "default_save_dir": str(Path.home() / "Documents"),
     "default_scan_dpi": 300,
     "default_scan_mode": "color",

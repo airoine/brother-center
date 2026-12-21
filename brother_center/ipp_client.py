@@ -1,4 +1,4 @@
-"""Interrogation IPP en temps réel de l'imprimante (toners/encres, état, LCD, URL Web)."""
+"""Real-time IPP printer status query (toners/ink, state, LCD message, Web UI URL)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Optional
 
+from brother_center.i18n import tr
+
 try:
     import cups
 except ImportError:
@@ -16,10 +18,10 @@ except ImportError:
 
 @dataclass
 class TonerInfo:
-    code: str          # ex: "BK", "C", "M", "Y"
-    label: str         # ex: "Noir (BK)"
-    color_hex: str     # ex: "#242424", "#00AEEF", ...
-    level: int         # 0..100 ou -1 si inconnu
+    code: str          # e.g. "BK", "C", "M", "Y"
+    label: str         # e.g. "Black (BK)"
+    color_hex: str     # e.g. "#242424", "#00AEEF", ...
+    level: int         # 0..100 or -1 if unknown
     low_level: int = 10
     high_level: int = 100
     supply_type: str = "toner"
@@ -32,12 +34,12 @@ class TonerInfo:
 @dataclass
 class PrinterStatus:
     online: bool = False
-    source: str = "aucune"  # "ipp_direct", "cups_cache", "offline"
+    source: str = "none"          # "ipp_direct", "cups_cache", "offline"
     printer_name: str = ""
-    model: str = "Imprimante Brother"
+    model: str = ""
     ip: Optional[str] = None
-    state: str = "inconnu"        # "idle", "processing", "stopped", "offline"
-    state_label: str = "Hors ligne"
+    state: str = "unknown"        # "idle", "processing", "stopped", "offline"
+    state_label: str = ""
     state_reasons: list[str] = field(default_factory=list)
     lcd_message: str = ""
     uptime_seconds: Optional[int] = None
@@ -46,20 +48,26 @@ class PrinterStatus:
     toners: list[TonerInfo] = field(default_factory=list)
     error: str = ""
 
+    def __post_init__(self) -> None:
+        if not self.model:
+            self.model = tr("printer.default_model")
+        if not self.state_label:
+            self.state_label = tr("state.offline")
 
-TONER_LABELS = {
-    "BK": "Noir",
-    "BLACK": "Noir",
-    "K": "Noir",
-    "C": "Cyan",
-    "CYAN": "Cyan",
-    "M": "Magenta",
-    "MAGENTA": "Magenta",
-    "Y": "Jaune",
-    "YELLOW": "Jaune",
-    "LC": "Cyan clair",
-    "LM": "Magenta clair",
-    "GY": "Gris",
+
+TONER_KEY_ALIASES = {
+    "BK": "toner.BK",
+    "BLACK": "toner.BK",
+    "K": "toner.BK",
+    "C": "toner.C",
+    "CYAN": "toner.C",
+    "M": "toner.M",
+    "MAGENTA": "toner.M",
+    "Y": "toner.Y",
+    "YELLOW": "toner.Y",
+    "LC": "toner.LC",
+    "LM": "toner.LM",
+    "GY": "toner.GY",
 }
 
 DEFAULT_TONER_COLORS = {
@@ -75,36 +83,20 @@ DEFAULT_TONER_COLORS = {
     "GY": "#77767B",
 }
 
-SUPPLY_TYPE_LABELS = {
-    "toner": "Toner",
-    "ink": "Encre",
-    "ink-cartridge": "Cartouche d'encre",
-    "opc": "Tambour",
-    "transfer-unit": "Unité de courroie",
-    "fuser": "Unité de fusion",
-    "waste-toner": "Bac de récupération",
-}
-
-STATE_LABELS = {
-    "idle": "Prête",
-    "processing": "Impression en cours",
-    "stopped": "En pause / Arrêtée",
-    "offline": "Hors ligne",
-}
-
-REASON_LABELS = {
-    "toner-low": "Niveau de toner faible",
-    "toner-empty": "Toner vide",
-    "marker-supply-low": "Consommable faible",
-    "marker-supply-empty": "Consommable vide",
-    "media-empty": "Plus de papier",
-    "media-needed": "Papier requis",
-    "media-jam": "Bourrage papier",
-    "cover-open": "Capot ouvert",
-    "door-open": "Capot ouvert",
-    "paused": "Imprimante en pause",
-    "offline-report": "Imprimante hors ligne",
-    "other-warning": "Avertissement imprimante",
+KNOWN_SUPPLY_TYPES = {"toner", "ink", "ink-cartridge", "opc", "transfer-unit", "fuser", "waste-toner"}
+KNOWN_REASONS = {
+    "toner-low",
+    "toner-empty",
+    "marker-supply-low",
+    "marker-supply-empty",
+    "media-empty",
+    "media-needed",
+    "media-jam",
+    "cover-open",
+    "door-open",
+    "paused",
+    "offline-report",
+    "other-warning",
 }
 
 
@@ -119,12 +111,20 @@ def _normalize_color(code: str, raw_hex: str) -> str:
 
 def _label_for_code(code: str, supply_type: str = "toner") -> str:
     upper = code.upper().strip()
-    name = TONER_LABELS.get(upper)
-    if name:
-        return f"{name} ({upper})"
+    key = TONER_KEY_ALIASES.get(upper)
+    if key:
+        return f"{tr(key)} ({upper})"
     if code:
         return code
-    return SUPPLY_TYPE_LABELS.get(supply_type, "Consommable")
+    if supply_type in KNOWN_SUPPLY_TYPES:
+        return tr(f"supply.{supply_type}")
+    return tr("supply.default")
+
+
+def _state_label(state: str) -> str:
+    if state in ("idle", "processing", "stopped", "offline"):
+        return tr(f"state.{state}")
+    return state.capitalize() if state else tr("state.unknown")
 
 
 def _clean_lang_tag(text: str) -> str:
@@ -174,7 +174,7 @@ def _build_toners(
 
 
 def query_direct_ipp(ip: str, timeout: int = 6) -> Optional[PrinterStatus]:
-    """Interroge l'imprimante directement en IPP pour obtenir l'état temps réel."""
+    """Query the printer directly over IPP for real-time status and supply levels."""
     if not ip or not shutil.which("ipptool"):
         return None
 
@@ -214,7 +214,7 @@ def query_direct_ipp(ip: str, timeout: int = 6) -> Optional[PrinterStatus]:
     supply_url = attrs.get("printer-supply-info-uri") or f"http://{ip}/"
     web_url = f"http://{ip}/"
 
-    state_label = STATE_LABELS.get(state, state.capitalize())
+    state_label = _state_label(state)
     if lcd and state == "idle":
         state_label = lcd
 
@@ -222,7 +222,7 @@ def query_direct_ipp(ip: str, timeout: int = 6) -> Optional[PrinterStatus]:
         online=True,
         source="ipp_direct",
         printer_name=attrs.get("printer-name", ""),
-        model=attrs.get("printer-make-and-model", "Imprimante réseau"),
+        model=attrs.get("printer-make-and-model", tr("printer.network_default_model")),
         ip=ip,
         state=state,
         state_label=state_label,
@@ -236,7 +236,7 @@ def query_direct_ipp(ip: str, timeout: int = 6) -> Optional[PrinterStatus]:
 
 
 def query_cups_fallback(cups_printer_name: str, ip: Optional[str] = None) -> PrinterStatus:
-    """Repli sur les attributs CUPS locaux si l'interrogation IPP directe échoue."""
+    """Fallback to local CUPS attributes when direct IPP is unavailable."""
     status = PrinterStatus(
         online=False,
         source="offline",
@@ -246,14 +246,14 @@ def query_cups_fallback(cups_printer_name: str, ip: Optional[str] = None) -> Pri
         supply_url=f"http://{ip}/" if ip else None,
     )
     if cups is None or not cups_printer_name:
-        status.error = "Aucune imprimante CUPS détectée."
+        status.error = tr("printer.err_no_cups")
         return status
 
     try:
         conn = cups.Connection()
         attrs = conn.getPrinterAttributes(cups_printer_name)
     except Exception as exc:
-        status.error = f"Impossible de lire l'état CUPS : {exc}"
+        status.error = tr("printer.err_cups_read", error=exc)
         return status
 
     state_num = int(attrs.get("printer-state", 3))
@@ -273,14 +273,14 @@ def query_cups_fallback(cups_printer_name: str, ip: Optional[str] = None) -> Pri
     status.source = "cups_cache"
     status.model = attrs.get("printer-info") or attrs.get("printer-make-and-model") or cups_printer_name
     status.state = state
-    status.state_label = STATE_LABELS.get(state, state) + " (cache CUPS)"
+    status.state_label = _state_label(state) + tr("state.cups_cache_suffix")
     status.state_reasons = reasons
     status.toners = _build_toners(names, colors, levels, lows, highs, types)
     return status
 
 
 def get_printer_status(cups_printer_name: str, ip: Optional[str] = None) -> PrinterStatus:
-    """Récupère l'état le plus frais possible (IPP direct, sinon cache CUPS)."""
+    """Fetch the freshest available status (direct IPP first, then CUPS cache)."""
     if ip:
         live = query_direct_ipp(ip)
         if live is not None:
@@ -291,8 +291,12 @@ def get_printer_status(cups_printer_name: str, ip: Optional[str] = None) -> Prin
 
 
 def translate_reason(reason: str) -> str:
+    if reason in KNOWN_REASONS:
+        return tr(f"reason.{reason}")
     base = reason.removesuffix("-warning").removesuffix("-error").removesuffix("-report")
-    return REASON_LABELS.get(reason) or REASON_LABELS.get(base) or reason
+    if base in KNOWN_REASONS:
+        return tr(f"reason.{base}")
+    return reason
 
 
 def format_uptime(seconds: Optional[int]) -> str:
@@ -303,8 +307,8 @@ def format_uptime(seconds: Optional[int]) -> str:
     minutes, _ = divmod(rem, 60)
     parts = []
     if days:
-        parts.append(f"{days} j")
+        parts.append(f"{days} {tr('unit.day_short')}")
     if hours:
-        parts.append(f"{hours} h")
-    parts.append(f"{minutes} min")
+        parts.append(f"{hours} {tr('unit.hour_short')}")
+    parts.append(f"{minutes} {tr('unit.min_short')}")
     return " ".join(parts)

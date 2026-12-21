@@ -1,4 +1,4 @@
-"""Point d'entrée de l'application GTK 4 / Libadwaita + styles CSS."""
+"""GTK 4 / Libadwaita application entry point and CSS styles."""
 
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 from brother_center import APP_ID, APP_NAME
+from brother_center.config import load_config
+from brother_center.i18n import init_language
 from brother_center.ui.window import MainWindow
 
 
@@ -97,6 +99,8 @@ class BrotherCenterApp(Adw.Application):
 
     def do_startup(self) -> None:
         Adw.Application.do_startup(self)
+        cfg = load_config()
+        init_language(str(cfg.get("language", "auto")))
         GLib.set_prgname(APP_ID)
         GLib.set_application_name(APP_NAME)
         Gtk.Window.set_default_icon_name(APP_ID)
@@ -115,6 +119,17 @@ class BrotherCenterApp(Adw.Application):
         if not win:
             win = MainWindow(self)
         win.present()
+
+    def reload_window(self, active_tab: str = "settings", toast_message: str = "") -> None:
+        """Recreate the main window immediately after a language switch."""
+        old_win = self.props.active_window
+        new_win = MainWindow(self)
+        new_win.select_tab(active_tab)
+        new_win.present()
+        if toast_message:
+            new_win.show_toast(toast_message)
+        if old_win is not None:
+            old_win.close()
 
 
 def main(argv: list[str] | None = None) -> int:

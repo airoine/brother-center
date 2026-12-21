@@ -1,4 +1,4 @@
-"""Onglet Paramètres : imprimante, IP réseau, scanner, dossier par défaut et diagnostics."""
+"""Settings tab: printer, network IP, scanner, language selector, folder, and diagnostics."""
 
 from __future__ import annotations
 
@@ -13,18 +13,19 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gio, GLib, Gtk
 
 from brother_center.discovery import DiscoveredPrinter, DiscoveredScanner
+from brother_center.i18n import available_languages, detect_system_language, tr
 
 
-REFRESH_CHOICES = [
-    ("Toutes les 30 secondes", 30),
-    ("Toutes les minutes", 60),
-    ("Toutes les 5 minutes", 300),
-    ("Manuel uniquement", 0),
+REFRESH_KEYS = [
+    ("settings.refresh_30", 30),
+    ("settings.refresh_60", 60),
+    ("settings.refresh_300", 300),
+    ("settings.refresh_0", 0),
 ]
 
 
 class SettingsPage(Gtk.ScrolledWindow):
-    """Configuration persistante et diagnostic système."""
+    """Persistent configuration and system diagnostics."""
 
     def __init__(
         self,
@@ -50,34 +51,47 @@ class SettingsPage(Gtk.ScrolledWindow):
         clamp.set_child(root)
         self.set_child(clamp)
 
-        # --- Périphériques ---
+        # --- Printer & scanner connection ---
         dev_group = Adw.PreferencesGroup(
-            title="Connexion à votre imprimante Brother",
-            description="Laissez sur « Automatique » pour détecter l'imprimante sur le réseau local, ou forcez une adresse IP fixe.",
+            title=tr("settings.conn_title"),
+            description=tr("settings.conn_desc"),
         )
 
-        self._combo_printer = Adw.ComboRow(title="Imprimante CUPS")
-        self._combo_printer.set_model(Gtk.StringList.new(["Automatique"]))
+        self._combo_printer = Adw.ComboRow(title=tr("settings.cups_printer"))
+        self._combo_printer.set_model(Gtk.StringList.new([tr("settings.auto")]))
         dev_group.add(self._combo_printer)
 
-        self._entry_ip = Adw.EntryRow(title="Adresse IP fixe (vide = auto-détection)")
+        self._entry_ip = Adw.EntryRow(title=tr("settings.fixed_ip"))
         self._entry_ip.set_text(str(self._config.get("printer_ip", "")))
         dev_group.add(self._entry_ip)
 
-        self._combo_scanner = Adw.ComboRow(title="Scanner par défaut")
-        self._combo_scanner.set_model(Gtk.StringList.new(["Automatique"]))
+        self._combo_scanner = Adw.ComboRow(title=tr("settings.default_scanner"))
+        self._combo_scanner.set_model(Gtk.StringList.new([tr("settings.auto")]))
         dev_group.add(self._combo_scanner)
 
         root.append(dev_group)
 
-        # --- Préférences générales ---
-        pref_group = Adw.PreferencesGroup(title="Préférences")
+        # --- General preferences ---
+        pref_group = Adw.PreferencesGroup(title=tr("settings.prefs_title"))
 
-        self._combo_refresh = Adw.ComboRow(title="Actualisation automatique des toners")
-        self._combo_refresh.set_model(Gtk.StringList.new([r[0] for r in REFRESH_CHOICES]))
+        # Language selector (System default + all discovered locale files)
+        langs = available_languages()
+        sys_code = detect_system_language()
+        sys_name = dict(langs).get(sys_code, sys_code.upper())
+        self._lang_codes: list[str] = ["auto"] + [code for code, _ in langs]
+        lang_labels = [tr("settings.language_auto", lang=sys_name)] + [name for _, name in langs]
+
+        self._combo_lang = Adw.ComboRow(title=tr("settings.language"))
+        self._combo_lang.set_model(Gtk.StringList.new(lang_labels))
+        cur_lang = str(self._config.get("language", "auto")).lower()
+        self._combo_lang.set_selected(self._lang_codes.index(cur_lang) if cur_lang in self._lang_codes else 0)
+        pref_group.add(self._combo_lang)
+
+        self._combo_refresh = Adw.ComboRow(title=tr("settings.auto_refresh"))
+        self._combo_refresh.set_model(Gtk.StringList.new([tr(k) for k, _ in REFRESH_KEYS]))
         cur_refresh = int(self._config.get("auto_refresh_seconds", 60))
         sel_idx = 1
-        for i, (_, sec) in enumerate(REFRESH_CHOICES):
+        for i, (_, sec) in enumerate(REFRESH_KEYS):
             if sec == cur_refresh:
                 sel_idx = i
                 break
@@ -85,10 +99,10 @@ class SettingsPage(Gtk.ScrolledWindow):
         pref_group.add(self._combo_refresh)
 
         self._save_dir_row = Adw.ActionRow(
-            title="Dossier d'enregistrement des scans",
+            title=tr("settings.save_dir"),
             subtitle=str(self._config.get("default_save_dir", str(Path.home() / "Documents"))),
         )
-        btn_dir = Gtk.Button(label="Choisir")
+        btn_dir = Gtk.Button(label=tr("settings.btn_choose"))
         btn_dir.set_valign(Gtk.Align.CENTER)
         btn_dir.connect("clicked", self._on_pick_folder)
         self._save_dir_row.add_suffix(btn_dir)
@@ -96,14 +110,14 @@ class SettingsPage(Gtk.ScrolledWindow):
 
         root.append(pref_group)
 
-        # Boutons Enregistrer / Redétecter
+        # Save / Re-detect buttons
         btn_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         btn_bar.set_halign(Gtk.Align.END)
 
-        btn_redetect = Gtk.Button(label="Relancer la détection réseau")
+        btn_redetect = Gtk.Button(label=tr("settings.btn_redetect"))
         btn_redetect.connect("clicked", lambda _b: self._on_rediscover())
 
-        btn_save = Gtk.Button(label="Enregistrer les paramètres")
+        btn_save = Gtk.Button(label=tr("settings.btn_save"))
         btn_save.add_css_class("suggested-action")
         btn_save.connect("clicked", self._handle_save)
 
@@ -111,25 +125,24 @@ class SettingsPage(Gtk.ScrolledWindow):
         btn_bar.append(btn_save)
         root.append(btn_bar)
 
-        # --- Diagnostics système ---
+        # --- System diagnostics ---
         diag_group = Adw.PreferencesGroup(
-            title="Diagnostics Ubuntu",
-            description="Outils système utilisés par Brother Center.",
+            title=tr("settings.diag_title"),
+            description=tr("settings.diag_desc"),
         )
         checks = [
-            ("CUPS (impression)", shutil.which("lpstat") is not None),
-            ("IPP Tool (niveaux de toner temps réel)", shutil.which("ipptool") is not None),
-            ("SANE (numérisation scanimage)", shutil.which("scanimage") is not None),
-            ("AirScan / eSCL (sans pilote)", shutil.which("airscan-discover") is not None),
-            ("Pilote Brother (brscan4 / brscan5)", any(shutil.which(t) for t in ("brsaneconfig5", "brsaneconfig4", "brsaneconfig3"))),
+            (tr("settings.diag_cups"), shutil.which("lpstat") is not None),
+            (tr("settings.diag_ipptool"), shutil.which("ipptool") is not None),
+            (tr("settings.diag_sane"), shutil.which("scanimage") is not None),
+            (tr("settings.diag_airscan"), shutil.which("airscan-discover") is not None),
+            (tr("settings.diag_brscan"), any(shutil.which(t) for t in ("brsaneconfig5", "brsaneconfig4", "brsaneconfig3"))),
         ]
         for label, ok in checks:
             row = Adw.ActionRow(
                 title=label,
-                subtitle="Disponible" if ok else "Non installé",
+                subtitle=tr("settings.diag_available") if ok else tr("settings.diag_missing"),
             )
-            icon_name = "emblem-ok-symbolic" if ok else "dialog-warning-symbolic"
-            ico = Gtk.Image.new_from_icon_name(icon_name)
+            ico = Gtk.Image.new_from_icon_name("emblem-ok-symbolic" if ok else "dialog-warning-symbolic")
             ico.add_css_class("success" if ok else "warning")
             row.add_suffix(ico)
             diag_group.add(row)
@@ -145,7 +158,7 @@ class SettingsPage(Gtk.ScrolledWindow):
         self._printers = printers
         self._scanners = scanners
 
-        p_labels = ["Automatique"] + [f"{p.name} — {p.info}" for p in printers]
+        p_labels = [tr("settings.auto")] + [f"{p.name} — {p.info}" for p in printers]
         self._combo_printer.set_model(Gtk.StringList.new(p_labels))
         pref_p = str(self._config.get("printer_name", ""))
         p_idx = 0
@@ -155,7 +168,7 @@ class SettingsPage(Gtk.ScrolledWindow):
                 break
         self._combo_printer.set_selected(p_idx)
 
-        s_labels = ["Automatique"] + [s.label for s in scanners]
+        s_labels = [tr("settings.auto")] + [s.label for s in scanners]
         self._combo_scanner.set_model(Gtk.StringList.new(s_labels))
         pref_s = str(self._config.get("scanner_device", ""))
         s_idx = 0
@@ -166,10 +179,10 @@ class SettingsPage(Gtk.ScrolledWindow):
         self._combo_scanner.set_selected(s_idx)
 
         if detected_ip and not self._entry_ip.get_text().strip():
-            self._entry_ip.set_title(f"Adresse IP fixe (détectée : {detected_ip})")
+            self._entry_ip.set_title(tr("settings.fixed_ip_detected", ip=detected_ip))
 
     def _on_pick_folder(self, _btn: Gtk.Button) -> None:
-        dialog = Gtk.FileDialog(title="Choisir le dossier par défaut pour les scans")
+        dialog = Gtk.FileDialog(title=tr("settings.folder_dialog_title"))
         cur = Path(self._save_dir_row.get_subtitle() or str(Path.home()))
         if cur.is_dir():
             dialog.set_initial_folder(Gio.File.new_for_path(str(cur)))
@@ -186,15 +199,19 @@ class SettingsPage(Gtk.ScrolledWindow):
 
     def _handle_save(self, _btn: Gtk.Button) -> None:
         p_sel = self._combo_printer.get_selected()
-        printer_name = self._printers[p_sel - 1].name if p_sel > 0 and p_sel <= len(self._printers) else ""
+        printer_name = self._printers[p_sel - 1].name if 0 < p_sel <= len(self._printers) else ""
 
         s_sel = self._combo_scanner.get_selected()
-        scanner_dev = self._scanners[s_sel - 1].device if s_sel > 0 and s_sel <= len(self._scanners) else ""
+        scanner_dev = self._scanners[s_sel - 1].device if 0 < s_sel <= len(self._scanners) else ""
 
+        lang_sel = self._combo_lang.get_selected()
+        lang_code = self._lang_codes[lang_sel] if 0 <= lang_sel < len(self._lang_codes) else "auto"
+
+        self._config["language"] = lang_code
         self._config["printer_name"] = printer_name
         self._config["printer_ip"] = self._entry_ip.get_text().strip()
         self._config["scanner_device"] = scanner_dev
-        self._config["auto_refresh_seconds"] = REFRESH_CHOICES[self._combo_refresh.get_selected()][1]
+        self._config["auto_refresh_seconds"] = REFRESH_KEYS[self._combo_refresh.get_selected()][1]
         self._config["default_save_dir"] = self._save_dir_row.get_subtitle() or str(Path.home() / "Documents")
 
         self._on_save(dict(self._config))

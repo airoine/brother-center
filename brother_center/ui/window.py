@@ -1,4 +1,4 @@
-"""Fenêtre principale Libadwaita regroupant les 4 onglets."""
+"""Main Libadwaita window combining Dashboard, Print, Scan, and Settings tabs."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from brother_center.discovery import (
     list_scanners,
     pick_default_printer,
 )
+from brother_center.i18n import get_language, init_language, tr
 from brother_center.ipp_client import get_printer_status
 from brother_center.printer import get_printer_capabilities, list_jobs
 from brother_center.ui.dashboard_page import DashboardPage
@@ -30,7 +31,7 @@ from brother_center.ui.settings_page import SettingsPage
 
 
 class MainWindow(Adw.ApplicationWindow):
-    """Fenêtre principale tout-en-un Brother Center."""
+    """Brother Center all-in-one main window."""
 
     def __init__(self, app: Adw.Application) -> None:
         super().__init__(application=app, title=APP_NAME)
@@ -49,22 +50,19 @@ class MainWindow(Adw.ApplicationWindow):
         self._toast_overlay.set_child(toolbar_view)
         self.set_content(self._toast_overlay)
 
-        # Barre supérieure avec sélecteur d'onglets
         header = Adw.HeaderBar()
         self._stack = Adw.ViewStack()
 
         switcher = Adw.ViewSwitcher(stack=self._stack, policy=Adw.ViewSwitcherPolicy.WIDE)
         header.set_title_widget(switcher)
 
-        # Bouton À propos
-        about_btn = Gtk.Button(icon_name="help-about-symbolic", tooltip_text="À propos")
+        about_btn = Gtk.Button(icon_name="help-about-symbolic", tooltip_text=tr("window.about_tooltip"))
         about_btn.connect("clicked", self._on_about)
         header.pack_end(about_btn)
 
         toolbar_view.add_top_bar(header)
         toolbar_view.set_content(self._stack)
 
-        # Création des 4 onglets
         self._dashboard = DashboardPage(
             on_refresh=self.refresh_status_async,
             on_toast=self.show_toast,
@@ -93,23 +91,25 @@ class MainWindow(Adw.ApplicationWindow):
             on_rediscover=self.rediscover_all_async,
         )
 
-        p1 = self._stack.add_titled(self._dashboard, "dashboard", "Tableau de bord")
+        p1 = self._stack.add_titled(self._dashboard, "dashboard", tr("tab.dashboard"))
         p1.set_icon_name("printer-symbolic")
 
-        p2 = self._stack.add_titled(self._print_page, "print", "Imprimer")
+        p2 = self._stack.add_titled(self._print_page, "print", tr("tab.print"))
         p2.set_icon_name("document-print-symbolic")
 
-        p3 = self._stack.add_titled(self._scan_page, "scan", "Scanner")
+        p3 = self._stack.add_titled(self._scan_page, "scan", tr("tab.scan"))
         p3.set_icon_name("scanner-symbolic")
 
-        p4 = self._stack.add_titled(self._settings_page, "settings", "Paramètres")
+        p4 = self._stack.add_titled(self._settings_page, "settings", tr("tab.settings"))
         p4.set_icon_name("emblem-system-symbolic")
 
         self.connect("close-request", self._on_close)
 
-        # Chargement initial en arrière-plan
         self.rediscover_all_async()
         self._reset_auto_refresh()
+
+    def select_tab(self, name: str) -> None:
+        self._stack.set_visible_child_name(name)
 
     def get_printer_name(self) -> str:
         if self._active_printer:
@@ -158,12 +158,10 @@ class MainWindow(Adw.ApplicationWindow):
         pref_scanner = str(self._config.get("scanner_device", ""))
 
         def worker() -> None:
-            # 1. Pré-détection quasi instantanée (brsaneconfig5) pour ne pas faire attendre l'utilisateur
             quick = list_scanners(use_full_probe=False)
             if quick:
                 GLib.idle_add(self._apply_scanners, quick, pref_scanner)
 
-            # 2. Détection complète SANE (ajoute AirScan / eSCL)
             full = list_scanners(use_full_probe=True)
             if full or not quick:
                 GLib.idle_add(self._apply_scanners, full, pref_scanner)
@@ -194,12 +192,22 @@ class MainWindow(Adw.ApplicationWindow):
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_save_config(self, new_cfg: dict[str, Any]) -> None:
+        prev_lang = get_language()
         self._config = new_cfg
         try:
             save_config(new_cfg)
-            self.show_toast("Paramètres enregistrés.")
         except Exception as exc:
-            self.show_toast(f"Erreur d'enregistrement : {exc}")
+            self.show_toast(tr("toast.save_error", error=exc))
+            return
+
+        new_lang = init_language(str(new_cfg.get("language", "auto")))
+        if new_lang != prev_lang:
+            app = self.get_application()
+            if app is not None and hasattr(app, "reload_window"):
+                app.reload_window(active_tab="settings", toast_message=tr("toast.settings_saved"))
+                return
+
+        self.show_toast(tr("toast.settings_saved"))
         self._reset_auto_refresh()
         self.rediscover_all_async()
 
@@ -221,7 +229,7 @@ class MainWindow(Adw.ApplicationWindow):
                 application_name=APP_NAME,
                 application_icon=APP_ID,
                 version=__version__,
-                comments="Utilitaire tout-en-un Linux (Ubuntu / Debian) pour imprimer, numériser, photocopier et suivre les niveaux de consommables de votre imprimante Brother.",
+                comments=tr("window.about_comments"),
                 developer_name="airoine",
                 website="https://github.com/airoine/brother-center",
                 issue_url="https://github.com/airoine/brother-center/issues",
@@ -234,7 +242,7 @@ class MainWindow(Adw.ApplicationWindow):
                 application_name=APP_NAME,
                 application_icon=APP_ID,
                 version=__version__,
-                comments="Utilitaire tout-en-un Linux (Ubuntu / Debian) pour imprimer, numériser, photocopier et suivre les niveaux de consommables de votre imprimante Brother.",
+                comments=tr("window.about_comments"),
                 developer_name="airoine",
                 website="https://github.com/airoine/brother-center",
                 issue_url="https://github.com/airoine/brother-center/issues",

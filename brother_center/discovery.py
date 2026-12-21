@@ -8,6 +8,8 @@ import subprocess
 from dataclasses import dataclass
 from typing import Optional
 
+from brother_center.i18n import tr
+
 try:
     import cups
 except ImportError:
@@ -185,7 +187,7 @@ def _classify_scanner(dev: str, desc: str) -> tuple[str, str]:
             parts = desc.split()
             if len(parts) >= 2 and parts[-1] == parts[-2]:
                 parts.pop()
-            suffix = "USB" if "bus" in dev else "Pilote Brother"
+            suffix = "USB" if "bus" in dev else tr("discovery.brother_driver")
             return prefix, f"{' '.join(parts)} ({suffix})"
     return "other", desc
 
@@ -212,7 +214,7 @@ def _quick_brsane_scanners() -> list[DiscoveredScanner]:
             scanners.append(
                 DiscoveredScanner(
                     device=f"{prefix}:net1;dev{idx}",
-                    label=f"{label_model} (Pilote Brother)",
+                    label=f"{label_model} ({tr('discovery.brother_driver')})",
                     backend=prefix,
                     ip=ip,
                 )

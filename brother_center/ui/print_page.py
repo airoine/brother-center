@@ -1,4 +1,4 @@
-"""Onglet Imprimer : sélection / glisser-déposer de fichiers et options d'impression Brother."""
+"""Print tab: file picker / drag-and-drop and dynamic Brother printing options."""
 
 from __future__ import annotations
 
@@ -12,54 +12,55 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
+from brother_center.i18n import tr
 from brother_center.printer import PrintOptions, PrinterCapabilities, print_file
 
 
-MEDIA_CHOICES = [
-    ("A4 (210 × 297 mm)", "iso_a4_210x297mm"),
-    ("A5 (148 × 210 mm)", "iso_a5_148x210mm"),
-    ("A6 (105 × 148 mm)", "iso_a6_105x148mm"),
-    ("Letter (216 × 279 mm)", "na_letter_8.5x11in"),
-    ("Enveloppe DL", "iso_dl_110x220mm"),
-    ("Enveloppe C5", "iso_c5_162x229mm"),
+MEDIA_KEYS = [
+    ("print.media_a4", "iso_a4_210x297mm"),
+    ("print.media_a5", "iso_a5_148x210mm"),
+    ("print.media_a6", "iso_a6_105x148mm"),
+    ("print.media_letter", "na_letter_8.5x11in"),
+    ("print.media_dl", "iso_dl_110x220mm"),
+    ("print.media_c5", "iso_c5_162x229mm"),
 ]
 
-MEDIA_TYPE_CHOICES = [
-    ("Papier ordinaire", "Stationery"),
-    ("Papier fin", "StationeryLightweight"),
-    ("Papier épais", "StationeryHeavyweight"),
-    ("Papier recyclé", "Com.brotherRecycled"),
-    ("Papier photo brillant", "PhotographicGlossy"),
-    ("Étiquettes", "Labels"),
-    ("Enveloppe", "Envelope"),
+MEDIA_TYPE_KEYS = [
+    ("print.type_plain", "Stationery"),
+    ("print.type_light", "StationeryLightweight"),
+    ("print.type_heavy", "StationeryHeavyweight"),
+    ("print.type_recycled", "Com.brotherRecycled"),
+    ("print.type_glossy", "PhotographicGlossy"),
+    ("print.type_labels", "Labels"),
+    ("print.type_envelope", "Envelope"),
 ]
 
-SIDES_CHOICES = [
-    ("Recto uniquement", "one-sided"),
-    ("Recto-verso (bord long — livre)", "two-sided-long-edge"),
-    ("Recto-verso (bord court — bloc-notes)", "two-sided-short-edge"),
+SIDES_KEYS = [
+    ("print.sides_one", "one-sided"),
+    ("print.sides_long", "two-sided-long-edge"),
+    ("print.sides_short", "two-sided-short-edge"),
 ]
 
-COLOR_CHOICES = [
-    ("Couleur", "color"),
-    ("Niveaux de gris (Noir & Blanc)", "monochrome"),
+COLOR_KEYS = [
+    ("print.color_color", "color"),
+    ("print.color_mono", "monochrome"),
 ]
 
-SCALING_CHOICES = [
-    ("Automatique", "auto"),
-    ("Ajuster à la page", "fit"),
-    ("Remplir la page", "fill"),
-    ("Taille réelle (100 %)", "none"),
+SCALING_KEYS = [
+    ("print.scale_auto", "auto"),
+    ("print.scale_fit", "fit"),
+    ("print.scale_fill", "fill"),
+    ("print.scale_none", "none"),
 ]
 
-ORIENTATION_CHOICES = [
-    ("Portrait", "portrait"),
-    ("Paysage", "landscape"),
+ORIENTATION_KEYS = [
+    ("print.orient_portrait", "portrait"),
+    ("print.orient_landscape", "landscape"),
 ]
 
 
 class PrintPage(Gtk.ScrolledWindow):
-    """Interface complète d'envoi de fichiers à l'imprimante."""
+    """Complete file printing interface."""
 
     def __init__(
         self,
@@ -85,17 +86,17 @@ class PrintPage(Gtk.ScrolledWindow):
         clamp.set_child(root)
         self.set_child(clamp)
 
-        # --- Zone de fichiers + glisser-déposer ---
+        # --- File list + drag-and-drop ---
         files_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        lbl = Gtk.Label(label="Documents à imprimer", xalign=0)
+        lbl = Gtk.Label(label=tr("print.docs_title"), xalign=0)
         lbl.add_css_class("title-4")
         lbl.set_hexpand(True)
 
-        btn_add = Gtk.Button(label="Ajouter des fichiers")
+        btn_add = Gtk.Button(label=tr("print.btn_add_files"))
         btn_add.add_css_class("suggested-action")
         btn_add.connect("clicked", self._on_pick_files)
 
-        self._btn_clear = Gtk.Button(label="Vider")
+        self._btn_clear = Gtk.Button(label=tr("print.btn_clear"))
         self._btn_clear.set_sensitive(False)
         self._btn_clear.connect("clicked", self._on_clear_files)
 
@@ -104,48 +105,45 @@ class PrintPage(Gtk.ScrolledWindow):
         files_header.append(btn_add)
         root.append(files_header)
 
-        self._files_group = Adw.PreferencesGroup(
-            description="Formats pris en charge : PDF, PNG, JPEG, texte brut. Vous pouvez aussi glisser-déposer vos fichiers ici."
-        )
+        self._files_group = Adw.PreferencesGroup(description=tr("print.docs_desc"))
         root.append(self._files_group)
 
-        # Glisser-déposer sur toute la page
         drop = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
         drop.connect("drop", self._on_drop_files)
         root.add_controller(drop)
 
-        # --- Options d'impression ---
-        opts_group = Adw.PreferencesGroup(title="Paramètres d'impression")
+        # --- Print options ---
+        opts_group = Adw.PreferencesGroup(title=tr("print.options_title"))
 
         self._spin_copies = Adw.SpinRow.new_with_range(1, 99, 1)
-        self._spin_copies.set_title("Nombre de copies")
+        self._spin_copies.set_title(tr("print.copies"))
         self._spin_copies.set_value(1)
         opts_group.add(self._spin_copies)
 
-        self._entry_pages = Adw.EntryRow(title="Pages à imprimer (ex : 1-3, 5 — vide = toutes)")
+        self._entry_pages = Adw.EntryRow(title=tr("print.page_ranges"))
         opts_group.add(self._entry_pages)
 
-        self._combo_color = self._make_combo("Mode couleur", COLOR_CHOICES)
+        self._combo_color = self._make_combo(tr("print.color_mode"), COLOR_KEYS)
         opts_group.add(self._combo_color)
 
-        self._combo_sides = self._make_combo("Recto-verso", SIDES_CHOICES)
+        self._combo_sides = self._make_combo(tr("print.sides"), SIDES_KEYS)
         opts_group.add(self._combo_sides)
 
-        self._combo_media = self._make_combo("Format du papier", MEDIA_CHOICES)
+        self._combo_media = self._make_combo(tr("print.media"), MEDIA_KEYS)
         opts_group.add(self._combo_media)
 
-        self._combo_media_type = self._make_combo("Type de support", MEDIA_TYPE_CHOICES)
+        self._combo_media_type = self._make_combo(tr("print.media_type"), MEDIA_TYPE_KEYS)
         opts_group.add(self._combo_media_type)
 
-        self._combo_scaling = self._make_combo("Mise à l'échelle", SCALING_CHOICES)
+        self._combo_scaling = self._make_combo(tr("print.scaling"), SCALING_KEYS)
         opts_group.add(self._combo_scaling)
 
-        self._combo_orientation = self._make_combo("Orientation", ORIENTATION_CHOICES)
+        self._combo_orientation = self._make_combo(tr("print.orientation"), ORIENTATION_KEYS)
         opts_group.add(self._combo_orientation)
 
         root.append(opts_group)
 
-        # --- Bouton principal d'impression ---
+        # --- Main Print button ---
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         footer.set_halign(Gtk.Align.END)
 
@@ -162,7 +160,7 @@ class PrintPage(Gtk.ScrolledWindow):
         btn_box.set_margin_top(6)
         btn_box.set_margin_bottom(6)
         btn_box.append(Gtk.Image.new_from_icon_name("document-print-symbolic"))
-        btn_box.append(Gtk.Label(label="Lancer l'impression"))
+        btn_box.append(Gtk.Label(label=tr("print.btn_print")))
         self._btn_print.set_child(btn_box)
         self._btn_print.connect("clicked", self._on_launch_print)
 
@@ -173,19 +171,19 @@ class PrintPage(Gtk.ScrolledWindow):
         self._rebuild_file_list()
 
     def set_capabilities(self, caps: PrinterCapabilities) -> None:
-        """Adapte les options d'impression aux capacités réelles de l'imprimante."""
+        """Adapt print controls to the printer's real capabilities."""
         if not caps.color_supported:
-            self._combo_color.set_selected(1)  # Monochrome
+            self._combo_color.set_selected(1)
             self._combo_color.set_sensitive(False)
-            self._combo_color.set_subtitle("Imprimante monochrome")
+            self._combo_color.set_subtitle(tr("print.mono_subtitle"))
         else:
             self._combo_color.set_sensitive(True)
             self._combo_color.set_subtitle("")
 
         if not caps.duplex_supported:
-            self._combo_sides.set_selected(0)  # Recto uniquement
+            self._combo_sides.set_selected(0)
             self._combo_sides.set_sensitive(False)
-            self._combo_sides.set_subtitle("Recto-verso non pris en charge par ce modèle")
+            self._combo_sides.set_subtitle(tr("print.no_duplex_subtitle"))
         else:
             self._combo_sides.set_sensitive(True)
             self._combo_sides.set_subtitle("")
@@ -193,7 +191,7 @@ class PrintPage(Gtk.ScrolledWindow):
     @staticmethod
     def _make_combo(title: str, choices: list[tuple[str, str]]) -> Adw.ComboRow:
         row = Adw.ComboRow(title=title)
-        model = Gtk.StringList.new([c[0] for c in choices])
+        model = Gtk.StringList.new([tr(k) for k, _ in choices])
         row.set_model(model)
         row.set_selected(0)
         return row
@@ -214,8 +212,8 @@ class PrintPage(Gtk.ScrolledWindow):
 
         if not self._files:
             empty = Adw.ActionRow(
-                title="Aucun fichier sélectionné",
-                subtitle="Cliquez sur « Ajouter des fichiers » ou glissez vos documents dans cette fenêtre.",
+                title=tr("print.no_file_title"),
+                subtitle=tr("print.no_file_subtitle"),
             )
             empty.add_prefix(Gtk.Image.new_from_icon_name("document-open-symbolic"))
             self._files_group.add(empty)
@@ -223,9 +221,9 @@ class PrintPage(Gtk.ScrolledWindow):
         else:
             for p in self._files:
                 size_kb = max(1, p.stat().st_size // 1024)
-                row = Adw.ActionRow(title=p.name, subtitle=f"{p.parent} • {size_kb} Ko")
+                row = Adw.ActionRow(title=p.name, subtitle=f"{p.parent} • {size_kb} {tr('unit.kb')}")
                 row.add_prefix(Gtk.Image.new_from_icon_name("x-office-document-symbolic"))
-                rm_btn = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text="Retirer de la liste")
+                rm_btn = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text=tr("print.remove_file_tooltip"))
                 rm_btn.set_valign(Gtk.Align.CENTER)
                 rm_btn.add_css_class("flat")
                 rm_btn.connect("clicked", self._on_remove_file, p)
@@ -253,17 +251,17 @@ class PrintPage(Gtk.ScrolledWindow):
         return True
 
     def _on_pick_files(self, _btn: Gtk.Button) -> None:
-        dialog = Gtk.FileDialog(title="Choisir des fichiers à imprimer")
+        dialog = Gtk.FileDialog(title=tr("print.dialog_title"))
         filters = Gio.ListStore.new(Gtk.FileFilter)
 
         f_supported = Gtk.FileFilter()
-        f_supported.set_name("Documents et images (PDF, PNG, JPG, TXT)")
+        f_supported.set_name(tr("print.filter_supported"))
         for pat in ("*.pdf", "*.PDF", "*.png", "*.PNG", "*.jpg", "*.jpeg", "*.JPG", "*.JPEG", "*.txt"):
             f_supported.add_pattern(pat)
         filters.append(f_supported)
 
         f_all = Gtk.FileFilter()
-        f_all.set_name("Tous les fichiers")
+        f_all.set_name(tr("print.filter_all"))
         f_all.add_pattern("*")
         filters.append(f_all)
 
@@ -287,18 +285,18 @@ class PrintPage(Gtk.ScrolledWindow):
         return PrintOptions(
             copies=int(self._spin_copies.get_value()),
             page_ranges=self._entry_pages.get_text().strip(),
-            color_mode=COLOR_CHOICES[self._combo_color.get_selected()][1],
-            sides=SIDES_CHOICES[self._combo_sides.get_selected()][1],
-            media=MEDIA_CHOICES[self._combo_media.get_selected()][1],
-            media_type=MEDIA_TYPE_CHOICES[self._combo_media_type.get_selected()][1],
-            scaling=SCALING_CHOICES[self._combo_scaling.get_selected()][1],
-            orientation=ORIENTATION_CHOICES[self._combo_orientation.get_selected()][1],
+            color_mode=COLOR_KEYS[self._combo_color.get_selected()][1],
+            sides=SIDES_KEYS[self._combo_sides.get_selected()][1],
+            media=MEDIA_KEYS[self._combo_media.get_selected()][1],
+            media_type=MEDIA_TYPE_KEYS[self._combo_media_type.get_selected()][1],
+            scaling=SCALING_KEYS[self._combo_scaling.get_selected()][1],
+            orientation=ORIENTATION_KEYS[self._combo_orientation.get_selected()][1],
         )
 
     def _on_launch_print(self, _btn: Gtk.Button) -> None:
         printer_name = self._get_printer_name()
         if not printer_name:
-            self._on_toast("Aucune imprimante CUPS n'est configurée.")
+            self._on_toast(tr("print.toast_no_printer"))
             return
         if not self._files:
             return
@@ -317,7 +315,7 @@ class PrintPage(Gtk.ScrolledWindow):
                     jid = print_file(printer_name, str(p), opts)
                     sent_ids.append(jid)
                 except Exception as exc:
-                    errors.append(f"{p.name} : {exc}")
+                    errors.append(f"{p.name}: {exc}")
 
             def done() -> None:
                 self._spinner.stop()
@@ -325,11 +323,16 @@ class PrintPage(Gtk.ScrolledWindow):
                 self._btn_print.set_sensitive(bool(self._files))
                 if sent_ids and not errors:
                     self._on_toast(
-                        f"{len(sent_ids)} document(s) envoyé(s) à {printer_name} (travaux : {', '.join(f'#{i}' for i in sent_ids)})."
+                        tr(
+                            "print.toast_sent",
+                            count=len(sent_ids),
+                            printer=printer_name,
+                            jobs=", ".join(f"#{i}" for i in sent_ids),
+                        )
                     )
                     self._on_printed()
                 elif errors:
-                    self._on_toast("Erreur d'impression : " + " ; ".join(errors))
+                    self._on_toast(tr("print.toast_error", error=" ; ".join(errors)))
 
             GLib.idle_add(done)
 
