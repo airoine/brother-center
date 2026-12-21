@@ -25,6 +25,7 @@ class PrinterCapabilities:
     sides_supported: list[str] = field(
         default_factory=lambda: ["one-sided", "two-sided-long-edge", "two-sided-short-edge"]
     )
+    media_sources_supported: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -35,6 +36,8 @@ class PrintOptions:
     sides: str = "one-sided"           # "one-sided", "two-sided-long-edge", "two-sided-short-edge"
     media: str = "iso_a4_210x297mm"    # A4, A5, Letter...
     media_type: str = "Stationery"     # Stationery, PhotographicGlossy, Envelope, Labels...
+    media_source: str = "auto"         # auto, main, manual, tray-1, ...
+    number_up: int = 1                 # 1, 2, 4 pages per sheet (universal CUPS option)
     scaling: str = "auto"              # auto, fit, fill, none
     orientation: str = "portrait"      # portrait, landscape
 
@@ -84,6 +87,10 @@ def get_printer_capabilities(printer_name: str) -> PrinterCapabilities:
         caps.sides_supported = sides
         caps.duplex_supported = any(s.startswith("two-sided") for s in sides)
 
+    sources = [str(s) for s in (attrs.get("media-source-supported") or []) if s]
+    if sources:
+        caps.media_sources_supported = sources
+
     return caps
 
 
@@ -95,6 +102,10 @@ def build_cups_options(opts: PrintOptions) -> dict[str, str]:
         "MediaType": opts.media_type,
         "print-scaling": opts.scaling,
     }
+    if opts.media_source and opts.media_source != "auto":
+        cups_opts["media-source"] = opts.media_source
+    if opts.number_up in (2, 4, 6, 9):
+        cups_opts["number-up"] = str(opts.number_up)
     if opts.color_mode == "monochrome":
         cups_opts["print-color-mode"] = "monochrome"
         cups_opts["ColorModel"] = "Gray"

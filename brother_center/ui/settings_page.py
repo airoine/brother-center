@@ -14,6 +14,7 @@ from gi.repository import Adw, Gio, GLib, Gtk
 
 from brother_center.discovery import DiscoveredPrinter, DiscoveredScanner
 from brother_center.i18n import available_languages, detect_system_language, tr
+from brother_center.scanner import ocr_backend_available
 
 
 REFRESH_KEYS = [
@@ -98,6 +99,13 @@ class SettingsPage(Gtk.ScrolledWindow):
         self._combo_refresh.set_selected(sel_idx)
         pref_group.add(self._combo_refresh)
 
+        self._switch_notif = Adw.SwitchRow(
+            title=tr("settings.notifications"),
+            subtitle=tr("settings.notifications_sub"),
+        )
+        self._switch_notif.set_active(bool(self._config.get("enable_notifications", True)))
+        pref_group.add(self._switch_notif)
+
         self._save_dir_row = Adw.ActionRow(
             title=tr("settings.save_dir"),
             subtitle=str(self._config.get("default_save_dir", str(Path.home() / "Documents"))),
@@ -136,6 +144,7 @@ class SettingsPage(Gtk.ScrolledWindow):
             (tr("settings.diag_sane"), shutil.which("scanimage") is not None),
             (tr("settings.diag_airscan"), shutil.which("airscan-discover") is not None),
             (tr("settings.diag_brscan"), any(shutil.which(t) for t in ("brsaneconfig5", "brsaneconfig4", "brsaneconfig3"))),
+            (tr("settings.diag_ocr"), ocr_backend_available() is not None),
         ]
         for label, ok in checks:
             row = Adw.ActionRow(
@@ -212,6 +221,7 @@ class SettingsPage(Gtk.ScrolledWindow):
         self._config["printer_ip"] = self._entry_ip.get_text().strip()
         self._config["scanner_device"] = scanner_dev
         self._config["auto_refresh_seconds"] = REFRESH_KEYS[self._combo_refresh.get_selected()][1]
+        self._config["enable_notifications"] = bool(self._switch_notif.get_active())
         self._config["default_save_dir"] = self._save_dir_row.get_subtitle() or str(Path.home() / "Documents")
 
         self._on_save(dict(self._config))

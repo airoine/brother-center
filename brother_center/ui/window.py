@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from pathlib import Path
 from typing import Any, Optional
 
 import gi
@@ -22,8 +23,9 @@ from brother_center.discovery import (
     pick_default_printer,
 )
 from brother_center.i18n import get_language, init_language, tr
-from brother_center.ipp_client import get_printer_status
+from brother_center.ipp_client import PrinterStatus, get_printer_status, translate_reason
 from brother_center.printer import get_printer_capabilities, list_jobs
+from brother_center.snmp_client import query_snmp_maintenance
 from brother_center.ui.dashboard_page import DashboardPage
 from brother_center.ui.print_page import PrintPage
 from brother_center.ui.scan_page import ScanPage
@@ -44,6 +46,7 @@ class MainWindow(Adw.ApplicationWindow):
         self._printers: list[DiscoveredPrinter] = []
         self._scanners: list[DiscoveredScanner] = []
         self._timer_id: int = 0
+        self._notified_alerts: set[str] = set()
 
         self._toast_overlay = Adw.ToastOverlay()
         toolbar_view = Adw.ToolbarView()
@@ -79,6 +82,8 @@ class MainWindow(Adw.ApplicationWindow):
             get_default_save_dir=lambda: str(self._config.get("default_save_dir", "")),
             on_rediscover_scanners=self.discover_scanners_async,
             on_toast=self.show_toast,
+            profiles=list(self._config.get("scan_profiles", []) or []),
+            on_profiles_changed=self._on_profiles_changed,
         )
         self._scan_page.apply_defaults(
             dpi=int(self._config.get("default_scan_dpi", 300)),
@@ -111,6 +116,10 @@ class MainWindow(Adw.ApplicationWindow):
     def select_tab(self, name: str) -> None:
         self._stack.set_visible_child_name(name)
 
+    def open_files_for_printing(self, paths: list[Path]) -> None:
+        self._print_page.add_files(paths)
+        self.select_tab("print")
+
     def get_printer_name(self) -> str:
         if self._active_printer:
             return self._active_printer.name
@@ -137,6 +146,7 @@ class MainWindow(Adw.ApplicationWindow):
             printer_name = selected.name if selected else pref_printer
             status = get_printer_status(printer_name, ip=ip)
             caps = get_printer_capabilities(printer_name)
+            snmp = query_snmp_maintenance(ip)
             jobs = list_jobs(selected.name if selected else "", include_completed=include_completed)
 
             def apply_printer() -> None:
@@ -146,7 +156,9 @@ class MainWindow(Adw.ApplicationWindow):
                 self._dashboard.set_loading(False)
                 self._dashboard.set_capabilities(caps)
                 self._print_page.set_capabilities(caps)
-                self._dashboard.update_status(status, jobs)
+                self._scan_page.set_capabilities(caps)
+                self._dashboard.update_status(status, jobs, snmp=snmp)
+                self._maybe_notify_alerts(status)
                 self._settings_page.update_devices(self._printers, self._scanners, detected_ip=ip or "")
 
             GLib.idle_add(apply_printer)
@@ -181,15 +193,55 @@ class MainWindow(Adw.ApplicationWindow):
 
         def worker() -> None:
             status = get_printer_status(printer_name, ip=ip)
+            snmp = query_snmp_maintenance(ip)
             jobs = list_jobs(printer_name, include_completed=include_completed)
 
             def apply() -> None:
                 self._dashboard.set_loading(False)
-                self._dashboard.update_status(status, jobs)
+                self._dashboard.update_status(status, jobs, snmp=snmp)
+                self._maybe_notify_alerts(status)
 
             GLib.idle_add(apply)
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _maybe_notify_alerts(self, status: PrinterStatus) -> None:
+        if not bool(self._config.get("enable_notifications", True)):
+            return
+        app = self.get_application()
+        if app is None or not hasattr(app, "notify"):
+            return
+        printer_label = status.model or status.printer_name or APP_NAME
+
+        for toner in status.toners:
+            if toner.is_low:
+                key = f"low-{toner.code}"
+                if key not in self._notified_alerts:
+                    self._notified_alerts.add(key)
+                    app.notify(
+                        key,
+                        tr("notif.low_supply_title"),
+                        tr("notif.low_supply_body", printer=printer_label, supply=toner.label, level=toner.level),
+                    )
+
+        critical_prefixes = ("media-jam", "media-empty", "toner-empty", "cover-open", "door-open", "marker-supply-empty")
+        for reason in status.state_reasons:
+            if any(reason.startswith(p) for p in critical_prefixes):
+                key = f"reason-{reason}"
+                if key not in self._notified_alerts:
+                    self._notified_alerts.add(key)
+                    app.notify(
+                        key,
+                        tr("notif.alert_title"),
+                        tr("notif.alert_body", printer=printer_label, reason=translate_reason(reason)),
+                    )
+
+    def _on_profiles_changed(self, profiles: list[dict[str, Any]]) -> None:
+        self._config["scan_profiles"] = profiles
+        try:
+            save_config(self._config)
+        except Exception:
+            pass
 
     def _on_save_config(self, new_cfg: dict[str, Any]) -> None:
         prev_lang = get_language()

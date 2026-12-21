@@ -5,7 +5,10 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import tempfile
+import urllib.request
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Optional
 
 from brother_center.i18n import tr
@@ -32,6 +35,14 @@ class TonerInfo:
 
 
 @dataclass
+class InputTrayInfo:
+    name: str
+    max_capacity: Optional[int] = None
+    media_type: str = ""
+    is_empty: bool = False
+
+
+@dataclass
 class PrinterStatus:
     online: bool = False
     source: str = "none"          # "ipp_direct", "cups_cache", "offline"
@@ -45,6 +56,9 @@ class PrinterStatus:
     uptime_seconds: Optional[int] = None
     web_url: Optional[str] = None
     supply_url: Optional[str] = None
+    icon_url: Optional[str] = None
+    icon_path: Optional[Path] = None
+    input_trays: list[InputTrayInfo] = field(default_factory=list)
     toners: list[TonerInfo] = field(default_factory=list)
     error: str = ""
 
@@ -173,6 +187,54 @@ def _build_toners(
     return toners
 
 
+def _parse_input_trays(raw: str) -> list[InputTrayInfo]:
+    """Parse IPP printer-input-tray octetStrings (universal RFC/PWG format)."""
+    if not raw:
+        return []
+    trays: list[InputTrayInfo] = []
+    for entry in raw.split(","):
+        kv: dict[str, str] = {}
+        for part in entry.split(";"):
+            if "=" in part:
+                k, v = part.split("=", 1)
+                kv[k.strip().lower()] = v.strip().replace("\\ ", " ")
+        name = kv.get("name", "").strip()
+        if not name or name.upper() == "AUTO":
+            continue
+        cap = int(kv["maxcapacity"]) if kv.get("maxcapacity", "").isdigit() and int(kv["maxcapacity"]) > 0 else None
+        lvl_str = kv.get("level", "")
+        is_empty = lvl_str == "0"
+        trays.append(
+            InputTrayInfo(
+                name=name,
+                max_capacity=cap,
+                media_type=kv.get("mediatype", ""),
+                is_empty=is_empty,
+            )
+        )
+    return trays
+
+
+def fetch_printer_icon(icon_url: Optional[str], ip: Optional[str] = None) -> Optional[Path]:
+    """Download and cache the printer's official PNG icon exposed via IPP printer-icons."""
+    if not icon_url or not icon_url.startswith(("http://", "https://")):
+        return None
+    safe_key = re.sub(r"[^a-zA-Z0-9._-]", "_", ip or "printer")
+    cache_path = Path(tempfile.gettempdir()) / f"brother_center_icon_{safe_key}.png"
+    if cache_path.is_file() and cache_path.stat().st_size > 200:
+        return cache_path
+    try:
+        req = urllib.request.Request(icon_url, headers={"User-Agent": "BrotherCenter"})
+        with urllib.request.urlopen(req, timeout=2.5) as resp:
+            data = resp.read(512 * 1024)
+        if data.startswith(b"\x89PNG"):
+            cache_path.write_bytes(data)
+            return cache_path
+    except Exception:
+        return None
+    return None
+
+
 def query_direct_ipp(ip: str, timeout: int = 6) -> Optional[PrinterStatus]:
     """Query the printer directly over IPP for real-time status and supply levels."""
     if not ip or not shutil.which("ipptool"):
@@ -214,6 +276,19 @@ def query_direct_ipp(ip: str, timeout: int = 6) -> Optional[PrinterStatus]:
     supply_url = attrs.get("printer-supply-info-uri") or f"http://{ip}/"
     web_url = f"http://{ip}/"
 
+    # Parse IPP printer-icons (prefer 128px or 512px PNG)
+    icon_candidates = [u.strip() for u in attrs.get("printer-icons", "").split(",") if u.strip().startswith(("http://", "https://"))]
+    icon_url = None
+    for cand in icon_candidates:
+        if "128" in cand or "512" in cand:
+            icon_url = cand
+            break
+    if not icon_url and icon_candidates:
+        icon_url = icon_candidates[0]
+    icon_path = fetch_printer_icon(icon_url, ip=ip)
+
+    input_trays = _parse_input_trays(attrs.get("printer-input-tray", ""))
+
     state_label = _state_label(state)
     if lcd and state == "idle":
         state_label = lcd
@@ -231,6 +306,9 @@ def query_direct_ipp(ip: str, timeout: int = 6) -> Optional[PrinterStatus]:
         uptime_seconds=uptime,
         web_url=web_url,
         supply_url=supply_url,
+        icon_url=icon_url,
+        icon_path=icon_path,
+        input_trays=input_trays,
         toners=toners,
     )
 

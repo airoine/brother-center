@@ -193,8 +193,59 @@ def rotate_page_image(page: ScannedPage, delta_degrees: int) -> None:
     page.rotation = (page.rotation + delta_degrees) % 360
 
 
-def export_pages_pdf(pages: list[ScannedPage], destination: Path) -> Path:
-    """Exporte toutes les pages numérisées dans un seul fichier PDF."""
+def crop_page_image(page: ScannedPage, x0: float, y0: float, x1: float, y1: float) -> None:
+    """Crop the page PNG using normalized [0..1] coordinates."""
+    left_f, right_f = sorted((max(0.0, min(1.0, x0)), max(0.0, min(1.0, x1))))
+    top_f, bottom_f = sorted((max(0.0, min(1.0, y0)), max(0.0, min(1.0, y1))))
+    if (right_f - left_f) < 0.05 or (bottom_f - top_f) < 0.05:
+        raise ValueError(tr("scan.err_crop_too_small"))
+    with Image.open(page.path) as img:
+        w, h = img.size
+        box = (int(left_f * w), int(top_f * h), int(right_f * w), int(bottom_f * h))
+        cropped = img.crop(box)
+        cropped.save(page.path, "PNG")
+
+
+def compose_id_card_pdf(page_front: ScannedPage, page_back: ScannedPage, destination: Path) -> Path:
+    """Compose two scanned pages (e.g. ID card front & back) onto a single A4 PDF page."""
+    # A4 at 200 DPI = 1654 x 2339 px
+    a4_w, a4_h = 1654, 2339
+    margin = 100
+    slot_w = a4_w - 2 * margin
+    slot_h = (a4_h - 3 * margin) // 2
+
+    canvas = Image.new("RGB", (a4_w, a4_h), "white")
+    for idx, page in enumerate((page_front, page_back)):
+        with Image.open(page.path) as raw:
+            im = raw.convert("RGB")
+            im.thumbnail((slot_w, slot_h), Image.Resampling.LANCZOS)
+            px = (a4_w - im.width) // 2
+            py = margin + idx * (slot_h + margin) + (slot_h - im.height) // 2
+            canvas.paste(im, (px, py))
+
+    canvas.save(str(destination), "PDF", resolution=200.0)
+    return destination
+
+
+OCR_LANG_MAP = {
+    "en": "eng",
+    "fr": "fra",
+    "es": "spa",
+    "de": "deu",
+}
+
+
+def ocr_backend_available() -> Optional[str]:
+    """Return 'ocrmypdf' or 'tesseract' if installed, else None."""
+    if shutil.which("ocrmypdf"):
+        return "ocrmypdf"
+    if shutil.which("tesseract"):
+        return "tesseract"
+    return None
+
+
+def export_pages_pdf(pages: list[ScannedPage], destination: Path, enable_ocr: bool = False, ui_lang: str = "en") -> Path:
+    """Export all scanned pages into a single PDF (with optional OCR if installed)."""
     if not pages:
         raise ValueError(tr("scan.err_no_pages"))
     images: list[Image.Image] = []
@@ -208,6 +259,44 @@ def export_pages_pdf(pages: list[ScannedPage], destination: Path) -> Path:
     finally:
         for im in images:
             im.close()
+
+    if enable_ocr:
+        backend = ocr_backend_available()
+        tess_lang = OCR_LANG_MAP.get(ui_lang, "eng")
+        if backend == "ocrmypdf":
+            tmp_ocr = destination.with_suffix(".ocr.pdf")
+            proc = subprocess.run(
+                ["ocrmypdf", "--skip-text", "-l", tess_lang, str(destination), str(tmp_ocr)],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            if proc.returncode == 0 and tmp_ocr.is_file():
+                tmp_ocr.replace(destination)
+            else:
+                tmp_ocr.unlink(missing_ok=True)
+        elif backend == "tesseract":
+            # Build per-page searchable PDFs with tesseract if only 1 page (or fallback gracefully)
+            if len(pages) == 1:
+                out_base = destination.with_suffix("")
+                proc = subprocess.run(
+                    ["tesseract", str(pages[0].path), str(out_base), "-l", tess_lang, "pdf"],
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
+                    check=False,
+                )
+                if proc.returncode != 0:
+                    # Try English fallback if language pack not installed
+                    subprocess.run(
+                        ["tesseract", str(pages[0].path), str(out_base), "-l", "eng", "pdf"],
+                        capture_output=True,
+                        text=True,
+                        timeout=90,
+                        check=False,
+                    )
+
     return destination
 
 

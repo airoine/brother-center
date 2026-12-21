@@ -48,14 +48,17 @@ Maintainer: airoine <airoine@users.noreply.github.com>
 Homepage: https://github.com/airoine/brother-center
 Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1, python3-cups, python3-pil, cups-ipp-utils, sane-utils, sane-airscan
 Recommends: cups
+Suggests: ocrmypdf, tesseract-ocr
 Description: All-in-one GTK 4 utility for Brother printers on Linux
  Brother Center brings together in a native GTK 4 / Libadwaita interface:
-  - real-time toner/ink supply levels and printer status via IPP;
-  - document printing (PDF, images, text) with automatic capability detection;
-  - flatbed and multi-page ADF scanning with preview, rotation, PDF/PNG/JPEG
-    export, and direct photocopying;
-  - CUPS print queue management and quick access to the printer Web UI;
-  - multilingual UI (English, French, Spanish, German) following system locale.
+  - real-time toner/ink levels, printer icon, trays, and optional RFC 3805
+    SNMP page counters & maintenance units (drums, belt, fuser, waste box);
+  - document printing (PDF, images, text) with N-up, dynamic tray selection,
+    and desktop "Open With" integration;
+  - flatbed and multi-page ADF scanning with quick profiles, page reordering,
+    cropping, optional OCR PDF export, and ID Card / duplex photocopying;
+  - CUPS print queue management, desktop notifications, and multilingual UI
+    (English, French, Spanish, German) following system locale.
 EOF
 
 cat > "${BUILD_DIR}/DEBIAN/postinst" <<'EOF'

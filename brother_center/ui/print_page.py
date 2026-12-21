@@ -58,6 +58,18 @@ ORIENTATION_KEYS = [
     ("print.orient_landscape", "landscape"),
 ]
 
+NUP_KEYS = [
+    ("print.nup_1", 1),
+    ("print.nup_2", 2),
+    ("print.nup_4", 4),
+]
+
+TRAY_LABELS = {
+    "auto": "print.tray_auto",
+    "main": "print.tray_main",
+    "manual": "print.tray_manual",
+}
+
 
 class PrintPage(Gtk.ScrolledWindow):
     """Complete file printing interface."""
@@ -75,6 +87,7 @@ class PrintPage(Gtk.ScrolledWindow):
         self._on_printed = on_printed
         self._files: list[Path] = []
         self._file_rows: list[Gtk.Widget] = []
+        self._tray_values: list[str] = ["auto"]
 
         clamp = Adw.Clamp(maximum_size=820, tightening_threshold=600)
         clamp.set_margin_top(20)
@@ -135,6 +148,15 @@ class PrintPage(Gtk.ScrolledWindow):
         self._combo_media_type = self._make_combo(tr("print.media_type"), MEDIA_TYPE_KEYS)
         opts_group.add(self._combo_media_type)
 
+        # Paper tray selector — shown dynamically only if the printer reports >1 tray
+        self._combo_tray = Adw.ComboRow(title=tr("print.media_source"))
+        self._combo_tray.set_model(Gtk.StringList.new([tr("print.tray_auto")]))
+        self._combo_tray.set_visible(False)
+        opts_group.add(self._combo_tray)
+
+        self._combo_nup = self._make_combo(tr("print.number_up"), NUP_KEYS)
+        opts_group.add(self._combo_nup)
+
         self._combo_scaling = self._make_combo(tr("print.scaling"), SCALING_KEYS)
         opts_group.add(self._combo_scaling)
 
@@ -187,6 +209,20 @@ class PrintPage(Gtk.ScrolledWindow):
         else:
             self._combo_sides.set_sensitive(True)
             self._combo_sides.set_subtitle("")
+
+        # Dynamic paper tray selector (hidden if printer only has 1 tray or reports none)
+        sources = [s for s in caps.media_sources_supported if s]
+        non_auto = [s for s in sources if s.lower() != "auto"]
+        if len(non_auto) >= 2:
+            ordered = ["auto"] + non_auto
+            self._tray_values = ordered
+            labels = [tr(TRAY_LABELS[s.lower()]) if s.lower() in TRAY_LABELS else s.replace("-", " ").title() for s in ordered]
+            self._combo_tray.set_model(Gtk.StringList.new(labels))
+            self._combo_tray.set_selected(0)
+            self._combo_tray.set_visible(True)
+        else:
+            self._tray_values = ["auto"]
+            self._combo_tray.set_visible(False)
 
     @staticmethod
     def _make_combo(title: str, choices: list[tuple[str, str]]) -> Adw.ComboRow:
@@ -282,6 +318,8 @@ class PrintPage(Gtk.ScrolledWindow):
         self.add_files(paths)
 
     def _collect_options(self) -> PrintOptions:
+        tray_idx = self._combo_tray.get_selected()
+        tray_val = self._tray_values[tray_idx] if 0 <= tray_idx < len(self._tray_values) else "auto"
         return PrintOptions(
             copies=int(self._spin_copies.get_value()),
             page_ranges=self._entry_pages.get_text().strip(),
@@ -289,6 +327,8 @@ class PrintPage(Gtk.ScrolledWindow):
             sides=SIDES_KEYS[self._combo_sides.get_selected()][1],
             media=MEDIA_KEYS[self._combo_media.get_selected()][1],
             media_type=MEDIA_TYPE_KEYS[self._combo_media_type.get_selected()][1],
+            media_source=tray_val,
+            number_up=int(NUP_KEYS[self._combo_nup.get_selected()][1]),
             scaling=SCALING_KEYS[self._combo_scaling.get_selected()][1],
             orientation=ORIENTATION_KEYS[self._combo_orientation.get_selected()][1],
         )

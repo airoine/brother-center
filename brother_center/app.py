@@ -1,8 +1,9 @@
-"""GTK 4 / Libadwaita application entry point and CSS styles."""
+"""GTK 4 / Libadwaita application entry point, CSS styles, CLI file opening, and desktop notifications."""
 
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 import gi
 
@@ -54,6 +55,16 @@ progressbar.toner-c  progress { background-color: #00AEEF; }
 progressbar.toner-m  progress { background-color: #EC008C; }
 progressbar.toner-y  progress { background-color: #F0BE00; }
 
+progressbar.maint-bar trough {
+    min-height: 8px;
+    border-radius: 4px;
+}
+
+progressbar.maint-bar progress {
+    min-height: 8px;
+    border-radius: 4px;
+}
+
 .status-pill {
     padding: 4px 12px;
     border-radius: 999px;
@@ -95,7 +106,7 @@ progressbar.toner-y  progress { background-color: #F0BE00; }
 
 class BrotherCenterApp(Adw.Application):
     def __init__(self) -> None:
-        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_OPEN)
 
     def do_startup(self) -> None:
         Adw.Application.do_startup(self)
@@ -114,11 +125,33 @@ class BrotherCenterApp(Adw.Application):
                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
             )
 
-    def do_activate(self) -> None:
+    def _ensure_window(self) -> MainWindow:
         win = self.props.active_window
-        if not win:
+        if not isinstance(win, MainWindow):
             win = MainWindow(self)
+        return win
+
+    def do_activate(self) -> None:
+        win = self._ensure_window()
         win.present()
+
+    def do_open(self, files: list[Gio.File], _n_files: int, _hint: str) -> None:
+        """Handle files passed via CLI or 'Open With Brother Center' in Ubuntu Files."""
+        win = self._ensure_window()
+        paths = [Path(gf.get_path()) for gf in files if gf.get_path()]
+        if paths:
+            win.open_files_for_printing(paths)
+        win.present()
+
+    def notify(self, notif_id: str, title: str, body: str) -> None:
+        """Send a native desktop notification (graceful no-op if unavailable)."""
+        try:
+            notif = Gio.Notification.new(title)
+            notif.set_body(body)
+            notif.set_icon(Gio.ThemedIcon.new(APP_ID))
+            self.send_notification(notif_id, notif)
+        except Exception:
+            pass
 
     def reload_window(self, active_tab: str = "settings", toast_message: str = "") -> None:
         """Recreate the main window immediately after a language switch."""
