@@ -4,6 +4,10 @@ An all-in-one **GTK 4 / Libadwaita** desktop utility for managing **Brother** ne
 
 **Available languages:** English (`en`), Français (`fr`), Español (`es`), Deutsch (`de`) — automatically follows your system language, with an optional override in Settings.
 
+> Full commands, screenshots, and troubleshooting guides are available in the **[Project Wiki](https://github.com/airoine/brother-center/wiki)**.
+
+![Brother Center Dashboard](docs/screenshots/dashboard.png)
+
 ## Features
 
 * **Real-time Dashboard**: live printer status (LCD message, Ready / Sleep / Printing state, uptime), real printer icon when served over IPP, color-coded toner/ink supply bars, CUPS print queue (cancel jobs, pause/resume), CMYK/monochrome test page generator, desktop alerts (low supply, paper jam/empty), and one-click access to the printer's embedded Web Interface.
