@@ -7,7 +7,7 @@
   "tab.settings": "Settings",
 
   "window.about_tooltip": "About",
-  "window.about_comments": "All-in-one Linux utility (Ubuntu / Debian) to print, scan, photocopy, and monitor supply levels on your Brother network printer.",
+  "window.about_comments": "All-in-one Linux utility (Ubuntu / Debian / Fedora) to print, scan, photocopy, and monitor supply levels on your Brother network printer.",
   "toast.settings_saved": "Settings saved.",
   "toast.save_error": "Save error: {error}",
 

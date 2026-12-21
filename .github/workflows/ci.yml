@@ -1,4 +1,4 @@
-name: CI & Build .deb
+name: CI & Build Packages (.deb + .rpm)
 
 on:
   push:
@@ -11,7 +11,8 @@ permissions:
   contents: write
 
 jobs:
-  test-and-package:
+  build-deb:
+    name: Test & Build .deb (Ubuntu 24.04)
     runs-on: ubuntu-24.04
 
     steps:
@@ -49,9 +50,67 @@ jobs:
           name: brother-center-deb
           path: dist/brother-center_*.deb
 
-      - name: Publish GitHub Release on tag
-        if: startsWith(github.ref, 'refs/tags/v')
+  build-rpm:
+    name: Test & Build .rpm (Fedora)
+    runs-on: ubuntu-24.04
+    container:
+      image: fedora:latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install RPM build & test dependencies
+        run: |
+          dnf install -y --setopt=install_weak_deps=False \
+            python3 \
+            python3-devel \
+            python3-pillow \
+            rpm-build \
+            desktop-file-utils \
+            tar \
+            findutils
+
+      - name: Run unit tests on Fedora Python
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Build .rpm package
+        run: |
+          chmod +x build-rpm.sh bin/brother-center
+          ./build-rpm.sh
+          rpm -qip dist/brother-center-*.noarch.rpm
+          rpm -qlp dist/brother-center-*.noarch.rpm
+
+      - name: Upload .rpm artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: brother-center-rpm
+          path: dist/brother-center-*.noarch.rpm
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-deb, build-rpm]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Download .deb artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: brother-center-deb
+          path: release-assets
+
+      - name: Download .rpm artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: brother-center-rpm
+          path: release-assets
+
+      - name: List release assets
+        run: ls -lh release-assets/
+
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/brother-center_*.deb
+          files: release-assets/*
           generate_release_notes: true

@@ -1,6 +1,6 @@
 # Brother Center
 
-An all-in-one **GTK 4 / Libadwaita** desktop utility for managing **Brother** network and USB multifunction printers on **Ubuntu (24.04 / 26.04 LTS)** and Debian-based Linux distributions — a clean, native Linux alternative to *Brother iPrint&Scan*.
+An all-in-one **GTK 4 / Libadwaita** desktop utility for managing **Brother** network and USB multifunction printers on **Ubuntu (24.04 / 26.04 LTS)**, **Debian**, and **Fedora (GNOME)** — a clean, native Linux alternative to *Brother iPrint&Scan*.
 
 **Available languages:** English (`en`), Français (`fr`), Español (`es`), Deutsch (`de`) — automatically follows your system language, with an optional override in Settings.
 
@@ -14,18 +14,23 @@ An all-in-one **GTK 4 / Libadwaita** desktop utility for managing **Brother** ne
 
 ## Compatibility
 
-* **Operating Systems**: Ubuntu 24.04 LTS, Ubuntu 26.04 LTS, Debian 12/13, Linux Mint 22+, and derivatives.
+* **Operating Systems**: Ubuntu 24.04 LTS, Ubuntu 26.04 LTS, Debian 12/13, Linux Mint 22+, **Fedora Workstation (GNOME)**, and derivatives.
 * **Printers**: designed for modern Brother network multifunction printers (`DCP-L`, `MFC-L`, `HL-L`, `DCP-J`, `MFC-J` series supporting **IPP Everywhere** / **AirPrint** / **eSCL**), and compatible with older models via CUPS and `brscan3`/`brscan4`/`brscan5`.
 
 ## Installation
 
 ### 1. From GitHub Releases (recommended)
 
-Download the latest `.deb` package from [Releases](https://github.com/airoine/brother-center/releases), then install it:
+Download the latest package from [Releases](https://github.com/airoine/brother-center/releases):
 
-```bash
-sudo apt install ./brother-center_*_all.deb
-```
+* **Ubuntu / Debian / Linux Mint (`.deb`)**:
+  ```bash
+  sudo apt install ./brother-center_*_all.deb
+  ```
+* **Fedora Workstation / GNOME (`.rpm`)**:
+  ```bash
+  sudo dnf install ./brother-center-*-1.*.noarch.rpm
+  ```
 
 **Brother Center** will appear in your application launcher (or start it from a terminal with `brother-center`).
 
@@ -34,8 +39,12 @@ sudo apt install ./brother-center_*_all.deb
 ```bash
 git clone https://github.com/airoine/brother-center.git
 cd brother-center
-./build-deb.sh
-sudo apt install ./dist/brother-center_*_all.deb
+
+# Ubuntu / Debian:
+./build-deb.sh && sudo apt install ./dist/brother-center_*_all.deb
+
+# Fedora:
+./build-rpm.sh && sudo dnf install ./dist/brother-center-*.noarch.rpm
 ```
 
 Or run directly without installing the package:
@@ -62,9 +71,10 @@ New locale files are discovered automatically at runtime and appear in **Setting
 
 ## System Dependencies
 
-Installed automatically by `apt` when installing the `.deb`:
+Installed automatically by `apt` or `dnf`:
 
-`python3`, `python3-gi`, `gir1.2-gtk-4.0`, `gir1.2-adw-1`, `python3-cups`, `python3-pil`, `cups-ipp-utils`, `sane-utils`, `sane-airscan`.
+* **Ubuntu / Debian**: `python3`, `python3-gi`, `gir1.2-gtk-4.0`, `gir1.2-adw-1`, `python3-cups`, `python3-pil`, `cups-ipp-utils`, `sane-utils`, `sane-airscan` (optional OCR: `ocrmypdf` or `tesseract-ocr`).
+* **Fedora**: `python3`, `python3-gobject`, `gtk4`, `libadwaita`, `python3-cups`, `python3-pillow`, `cups-ipptool`, `sane-backends`, `sane-airscan` (optional OCR: `ocrmypdf` or `tesseract`).
 
 ## License
 

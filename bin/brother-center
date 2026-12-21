@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Lanceur Brother Center."""
+"""Brother Center launcher (supports Debian/Ubuntu .deb, Fedora .rpm, and source tree)."""
 
 import os
 import sys
 
-# Supporte à la fois l'exécution depuis /usr/lib/brother-center (paquet .deb)
-# et l'exécution directe depuis le dossier source.
-INSTALL_LIB = "/usr/lib/brother-center"
 LOCAL_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CANDIDATES = (
+    LOCAL_ROOT,
+    "/usr/share/brother-center",  # Fedora / RPM noarch install path
+    "/usr/lib/brother-center",    # Debian / Ubuntu .deb install path
+)
 
-for candidate in (LOCAL_ROOT, INSTALL_LIB):
+for candidate in CANDIDATES:
     if os.path.isdir(os.path.join(candidate, "brother_center")) and candidate not in sys.path:
         sys.path.insert(0, candidate)
 

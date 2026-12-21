@@ -4,12 +4,18 @@ Contributions (bug fixes, new Brother model support, translations, UI improvemen
 
 ## Development Setup
 
-Install the system dependencies on Ubuntu / Debian:
+Install the system dependencies:
 
-```bash
-sudo apt install python3 python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 \
-  python3-cups python3-pil cups-ipp-utils sane-utils sane-airscan desktop-file-utils
-```
+* **Ubuntu / Debian**:
+  ```bash
+  sudo apt install python3 python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 \
+    python3-cups python3-pil cups-ipp-utils sane-utils sane-airscan desktop-file-utils
+  ```
+* **Fedora**:
+  ```bash
+  sudo dnf install python3 python3-gobject gtk4 libadwaita \
+    python3-cups python3-pillow cups-ipptool sane-backends sane-airscan desktop-file-utils rpm-build
+  ```
 
 ## Updating or Adding a Translation
 

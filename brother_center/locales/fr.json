@@ -7,7 +7,7 @@
   "tab.settings": "Paramètres",
 
   "window.about_tooltip": "À propos",
-  "window.about_comments": "Utilitaire tout-en-un Linux (Ubuntu / Debian) pour imprimer, numériser, photocopier et suivre les niveaux de consommables de votre imprimante Brother.",
+  "window.about_comments": "Utilitaire tout-en-un Linux (Ubuntu / Debian / Fedora) pour imprimer, numériser, photocopier et suivre les niveaux de consommables de votre imprimante Brother.",
   "toast.settings_saved": "Paramètres enregistrés.",
   "toast.save_error": "Erreur d'enregistrement : {error}",
 

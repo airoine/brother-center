@@ -8,6 +8,7 @@ __pycache__/
 build/
 dist/
 *.deb
+*.rpm
 
 # Editors / OS
 .vscode/

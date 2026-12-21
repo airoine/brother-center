@@ -185,20 +185,42 @@ def resume_printer(printer_name: str) -> None:
     conn.enablePrinter(printer_name)
 
 
+def _load_ttf_font(size: int, bold: bool = False):
+    """Find a readable sans-serif TrueType font across Debian/Ubuntu and Fedora."""
+    candidates = (
+        (
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        )
+        if bold
+        else (
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+            "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf",
+        )
+    )
+    for font_path in candidates:
+        if Path(font_path).is_file():
+            try:
+                return ImageFont.truetype(font_path, size)
+            except OSError:
+                continue
+    return ImageFont.load_default()
+
+
 def generate_color_test_page(printer_name: str, ip: Optional[str] = None, color_supported: bool = True) -> Path:
     """Generate an A4 PDF test page (CMYK bars for color printers, grayscale for monochrome)."""
     w, h = 1240, 1754  # A4 at 150 DPI
     img = Image.new("RGB", (w, h), "white")
     draw = ImageDraw.Draw(img)
 
-    try:
-        font_title = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 44)
-        font_sub = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 26)
-        font_small = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 22)
-    except OSError:
-        font_title = ImageFont.load_default()
-        font_sub = ImageFont.load_default()
-        font_small = ImageFont.load_default()
+    font_title = _load_ttf_font(44, bold=True)
+    font_sub = _load_ttf_font(26, bold=False)
+    font_small = _load_ttf_font(22, bold=False)
 
     draw.rectangle([60, 60, w - 60, h - 60], outline="#333333", width=3)
 

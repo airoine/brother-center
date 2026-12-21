@@ -7,7 +7,7 @@
   "tab.settings": "Einstellungen",
 
   "window.about_tooltip": "Über",
-  "window.about_comments": "All-in-One-Werkzeug für Linux (Ubuntu / Debian) zum Drucken, Scannen, Kopieren und Überwachen der Füllstände Ihres Brother-Netzwerkdruckers.",
+  "window.about_comments": "All-in-One-Werkzeug für Linux (Ubuntu / Debian / Fedora) zum Drucken, Scannen, Kopieren und Überwachen der Füllstände Ihres Brother-Netzwerkdruckers.",
   "toast.settings_saved": "Einstellungen gespeichert.",
   "toast.save_error": "Fehler beim Speichern: {error}",
 

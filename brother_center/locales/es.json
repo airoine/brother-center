@@ -7,7 +7,7 @@
   "tab.settings": "Ajustes",
 
   "window.about_tooltip": "Acerca de",
-  "window.about_comments": "Utilidad todo en uno para Linux (Ubuntu / Debian) para imprimir, escanear, fotocopiar y controlar los niveles de consumibles de su impresora de red Brother.",
+  "window.about_comments": "Utilidad todo en uno para Linux (Ubuntu / Debian / Fedora) para imprimir, escanear, fotocopiar y controlar los niveles de consumibles de su impresora de red Brother.",
   "toast.settings_saved": "Ajustes guardados.",
   "toast.save_error": "Error al guardar: {error}",
 
