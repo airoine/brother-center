@@ -1,0 +1,250 @@
+"""Fenêtre principale Libadwaita regroupant les 4 onglets."""
+
+from __future__ import annotations
+
+import threading
+from typing import Any, Optional
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, GLib, Gtk
+
+from brother_center import APP_ID, APP_NAME, __version__
+from brother_center.config import load_config, save_config
+from brother_center.discovery import (
+    DiscoveredPrinter,
+    DiscoveredScanner,
+    discover_printer_ip,
+    list_cups_printers,
+    list_scanners,
+    pick_default_printer,
+)
+from brother_center.ipp_client import get_printer_status
+from brother_center.printer import get_printer_capabilities, list_jobs
+from brother_center.ui.dashboard_page import DashboardPage
+from brother_center.ui.print_page import PrintPage
+from brother_center.ui.scan_page import ScanPage
+from brother_center.ui.settings_page import SettingsPage
+
+
+class MainWindow(Adw.ApplicationWindow):
+    """Fenêtre principale tout-en-un Brother Center."""
+
+    def __init__(self, app: Adw.Application) -> None:
+        super().__init__(application=app, title=APP_NAME)
+        self.set_default_size(1060, 720)
+        self.set_size_request(760, 540)
+
+        self._config: dict[str, Any] = load_config()
+        self._active_printer: Optional[DiscoveredPrinter] = None
+        self._active_ip: Optional[str] = None
+        self._printers: list[DiscoveredPrinter] = []
+        self._scanners: list[DiscoveredScanner] = []
+        self._timer_id: int = 0
+
+        self._toast_overlay = Adw.ToastOverlay()
+        toolbar_view = Adw.ToolbarView()
+        self._toast_overlay.set_child(toolbar_view)
+        self.set_content(self._toast_overlay)
+
+        # Barre supérieure avec sélecteur d'onglets
+        header = Adw.HeaderBar()
+        self._stack = Adw.ViewStack()
+
+        switcher = Adw.ViewSwitcher(stack=self._stack, policy=Adw.ViewSwitcherPolicy.WIDE)
+        header.set_title_widget(switcher)
+
+        # Bouton À propos
+        about_btn = Gtk.Button(icon_name="help-about-symbolic", tooltip_text="À propos")
+        about_btn.connect("clicked", self._on_about)
+        header.pack_end(about_btn)
+
+        toolbar_view.add_top_bar(header)
+        toolbar_view.set_content(self._stack)
+
+        # Création des 4 onglets
+        self._dashboard = DashboardPage(
+            on_refresh=self.refresh_status_async,
+            on_toast=self.show_toast,
+            get_printer_name=self.get_printer_name,
+            get_printer_ip=self.get_printer_ip,
+        )
+        self._print_page = PrintPage(
+            get_printer_name=self.get_printer_name,
+            on_toast=self.show_toast,
+            on_printed=self.refresh_status_async,
+        )
+        self._scan_page = ScanPage(
+            get_printer_name=self.get_printer_name,
+            get_default_save_dir=lambda: str(self._config.get("default_save_dir", "")),
+            on_rediscover_scanners=self.discover_scanners_async,
+            on_toast=self.show_toast,
+        )
+        self._scan_page.apply_defaults(
+            dpi=int(self._config.get("default_scan_dpi", 300)),
+            mode=str(self._config.get("default_scan_mode", "color")),
+            page_format=str(self._config.get("default_scan_format", "A4")),
+        )
+        self._settings_page = SettingsPage(
+            config=self._config,
+            on_save=self._on_save_config,
+            on_rediscover=self.rediscover_all_async,
+        )
+
+        p1 = self._stack.add_titled(self._dashboard, "dashboard", "Tableau de bord")
+        p1.set_icon_name("printer-symbolic")
+
+        p2 = self._stack.add_titled(self._print_page, "print", "Imprimer")
+        p2.set_icon_name("document-print-symbolic")
+
+        p3 = self._stack.add_titled(self._scan_page, "scan", "Scanner")
+        p3.set_icon_name("scanner-symbolic")
+
+        p4 = self._stack.add_titled(self._settings_page, "settings", "Paramètres")
+        p4.set_icon_name("emblem-system-symbolic")
+
+        self.connect("close-request", self._on_close)
+
+        # Chargement initial en arrière-plan
+        self.rediscover_all_async()
+        self._reset_auto_refresh()
+
+    def get_printer_name(self) -> str:
+        if self._active_printer:
+            return self._active_printer.name
+        return str(self._config.get("printer_name", ""))
+
+    def get_printer_ip(self) -> Optional[str]:
+        return self._active_ip
+
+    def show_toast(self, message: str) -> None:
+        toast = Adw.Toast(title=message, timeout=4)
+        self._toast_overlay.add_toast(toast)
+
+    def rediscover_all_async(self) -> None:
+        self._dashboard.set_loading(True)
+        pref_printer = str(self._config.get("printer_name", ""))
+        pref_ip = str(self._config.get("printer_ip", ""))
+        include_completed = self._dashboard.wants_completed_jobs()
+
+        def worker() -> None:
+            printers = list_cups_printers()
+            selected = pick_default_printer(pref_printer)
+            uri = selected.device_uri if selected else ""
+            ip = discover_printer_ip(preferred_ip=pref_ip, device_uri=uri)
+            printer_name = selected.name if selected else pref_printer
+            status = get_printer_status(printer_name, ip=ip)
+            caps = get_printer_capabilities(printer_name)
+            jobs = list_jobs(selected.name if selected else "", include_completed=include_completed)
+
+            def apply_printer() -> None:
+                self._printers = printers
+                self._active_printer = selected
+                self._active_ip = ip
+                self._dashboard.set_loading(False)
+                self._dashboard.set_capabilities(caps)
+                self._print_page.set_capabilities(caps)
+                self._dashboard.update_status(status, jobs)
+                self._settings_page.update_devices(self._printers, self._scanners, detected_ip=ip or "")
+
+            GLib.idle_add(apply_printer)
+
+        threading.Thread(target=worker, daemon=True).start()
+        self.discover_scanners_async()
+
+    def discover_scanners_async(self) -> None:
+        pref_scanner = str(self._config.get("scanner_device", ""))
+
+        def worker() -> None:
+            # 1. Pré-détection quasi instantanée (brsaneconfig5) pour ne pas faire attendre l'utilisateur
+            quick = list_scanners(use_full_probe=False)
+            if quick:
+                GLib.idle_add(self._apply_scanners, quick, pref_scanner)
+
+            # 2. Détection complète SANE (ajoute AirScan / eSCL)
+            full = list_scanners(use_full_probe=True)
+            if full or not quick:
+                GLib.idle_add(self._apply_scanners, full, pref_scanner)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _apply_scanners(self, scanners: list[DiscoveredScanner], pref_scanner: str) -> None:
+        self._scanners = scanners
+        self._scan_page.set_scanners(scanners, preferred_device=pref_scanner)
+        self._settings_page.update_devices(self._printers, self._scanners, detected_ip=self._active_ip or "")
+
+    def refresh_status_async(self) -> None:
+        self._dashboard.set_loading(True)
+        printer_name = self.get_printer_name()
+        ip = self._active_ip
+        include_completed = self._dashboard.wants_completed_jobs()
+
+        def worker() -> None:
+            status = get_printer_status(printer_name, ip=ip)
+            jobs = list_jobs(printer_name, include_completed=include_completed)
+
+            def apply() -> None:
+                self._dashboard.set_loading(False)
+                self._dashboard.update_status(status, jobs)
+
+            GLib.idle_add(apply)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_save_config(self, new_cfg: dict[str, Any]) -> None:
+        self._config = new_cfg
+        try:
+            save_config(new_cfg)
+            self.show_toast("Paramètres enregistrés.")
+        except Exception as exc:
+            self.show_toast(f"Erreur d'enregistrement : {exc}")
+        self._reset_auto_refresh()
+        self.rediscover_all_async()
+
+    def _reset_auto_refresh(self) -> None:
+        if self._timer_id:
+            GLib.source_remove(self._timer_id)
+            self._timer_id = 0
+        secs = int(self._config.get("auto_refresh_seconds", 60))
+        if secs > 0:
+            self._timer_id = GLib.timeout_add_seconds(secs, self._on_timer_tick)
+
+    def _on_timer_tick(self) -> bool:
+        self.refresh_status_async()
+        return True
+
+    def _on_about(self, _btn: Gtk.Button) -> None:
+        if hasattr(Adw, "AboutDialog"):
+            about = Adw.AboutDialog(
+                application_name=APP_NAME,
+                application_icon=APP_ID,
+                version=__version__,
+                comments="Utilitaire tout-en-un Linux (Ubuntu / Debian) pour imprimer, numériser, photocopier et suivre les niveaux de consommables de votre imprimante Brother.",
+                developer_name="airoine",
+                website="https://github.com/airoine/brother-center",
+                issue_url="https://github.com/airoine/brother-center/issues",
+                license_type=Gtk.License.GPL_3_0,
+            )
+            about.present(self)
+        else:
+            about = Adw.AboutWindow(
+                transient_for=self,
+                application_name=APP_NAME,
+                application_icon=APP_ID,
+                version=__version__,
+                comments="Utilitaire tout-en-un Linux (Ubuntu / Debian) pour imprimer, numériser, photocopier et suivre les niveaux de consommables de votre imprimante Brother.",
+                developer_name="airoine",
+                website="https://github.com/airoine/brother-center",
+                issue_url="https://github.com/airoine/brother-center/issues",
+                license_type=Gtk.License.GPL_3_0,
+            )
+            about.present()
+
+    def _on_close(self, _win: Gtk.Window) -> bool:
+        if self._timer_id:
+            GLib.source_remove(self._timer_id)
+            self._timer_id = 0
+        self._scan_page.cleanup()
+        return False

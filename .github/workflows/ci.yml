@@ -1,0 +1,57 @@
+name: CI & Build .deb
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  test-and-package:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build & test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            python3 \
+            python3-pil \
+            desktop-file-utils \
+            dpkg-dev
+
+      - name: Check Python syntax
+        run: python3 -m compileall -q brother_center bin/brother-center tests
+
+      - name: Validate desktop entry
+        run: desktop-file-validate data/brother-center.desktop
+
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Build .deb package
+        run: |
+          chmod +x build-deb.sh bin/brother-center
+          ./build-deb.sh
+          dpkg-deb --info dist/brother-center_*.deb
+          dpkg-deb --contents dist/brother-center_*.deb
+
+      - name: Upload .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: brother-center-deb
+          path: dist/brother-center_*.deb
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/brother-center_*.deb
+          generate_release_notes: true

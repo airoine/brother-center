@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Brother Center
+GenericName=Utilitaire Imprimante & Scanner Brother
+Comment=Imprimer, scanner, photocopier et suivre les niveaux de consommables de votre imprimante Brother
+Exec=/usr/bin/brother-center
+Icon=io.github.airoine.BrotherCenter
+Terminal=false
+Categories=Utility;
+Keywords=Brother;Imprimante;Scanner;Toner;Encre;CUPS;PDF;
+StartupNotify=true
+StartupWMClass=io.github.airoine.BrotherCenter

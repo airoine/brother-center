@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+"""Lanceur Brother Center."""
+
+import os
+import sys
+
+# Supporte à la fois l'exécution depuis /usr/lib/brother-center (paquet .deb)
+# et l'exécution directe depuis le dossier source.
+INSTALL_LIB = "/usr/lib/brother-center"
+LOCAL_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+for candidate in (LOCAL_ROOT, INSTALL_LIB):
+    if os.path.isdir(os.path.join(candidate, "brother_center")) and candidate not in sys.path:
+        sys.path.insert(0, candidate)
+
+from brother_center.app import main
+
+if __name__ == "__main__":
+    raise SystemExit(main())
