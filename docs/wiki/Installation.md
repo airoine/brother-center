@@ -21,6 +21,8 @@ sudo apt install ocrmypdf tesseract-ocr-eng tesseract-ocr-fra tesseract-ocr-spa 
 ### Uninstall (Ubuntu / Debian)
 ```bash
 sudo apt remove brother-center
+# Optional: also remove saved user settings & scan profiles
+rm -rf ~/.config/brother-center
 ```
 
 ---
@@ -39,6 +41,8 @@ sudo dnf install ocrmypdf tesseract-langpack-fra tesseract-langpack-spa tesserac
 ### Uninstall (Fedora)
 ```bash
 sudo dnf remove brother-center
+# Optional: also remove saved user settings & scan profiles
+rm -rf ~/.config/brother-center
 ```
 
 ---

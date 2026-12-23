@@ -57,6 +57,21 @@ Or run directly without installing the package:
 ./bin/brother-center
 ```
 
+### 3. Uninstall
+
+* **Ubuntu / Debian / Linux Mint**:
+  ```bash
+  sudo apt remove brother-center
+  ```
+* **Fedora**:
+  ```bash
+  sudo dnf remove brother-center
+  ```
+* *(Optional)* Remove user settings and saved scan profiles:
+  ```bash
+  rm -rf ~/.config/brother-center
+  ```
+
 ## Translations
 
 Translations live as standalone JSON files in [`brother_center/locales/`](brother_center/locales/):
