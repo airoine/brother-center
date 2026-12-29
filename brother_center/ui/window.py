@@ -10,7 +10,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk
+from gi.repository import Adw, GLib, Gtk, Pango
 
 from brother_center import APP_ID, APP_NAME, __version__
 from brother_center.config import load_config, save_config
@@ -37,8 +37,8 @@ class MainWindow(Adw.ApplicationWindow):
 
     def __init__(self, app: Adw.Application) -> None:
         super().__init__(application=app, title=APP_NAME)
-        self.set_default_size(1060, 720)
-        self.set_size_request(760, 540)
+        self.set_default_size(1120, 720)
+        self.set_size_request(780, 560)
 
         self._config: dict[str, Any] = load_config()
         self._active_printer: Optional[DiscoveredPrinter] = None
@@ -54,8 +54,28 @@ class MainWindow(Adw.ApplicationWindow):
         self.set_content(self._toast_overlay)
 
         header = Adw.HeaderBar()
-        self._stack = Adw.ViewStack()
 
+        # Compact live printer status indicator in the header bar (visible across all tabs)
+        self._header_status_btn = Gtk.Button()
+        self._header_status_btn.add_css_class("flat")
+        self._header_status_btn.add_css_class("header-status-btn")
+        self._header_status_btn.connect("clicked", lambda _b: self.select_tab("dashboard"))
+        hs_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self._header_dot = Gtk.Box()
+        self._header_dot.set_size_request(8, 8)
+        self._header_dot.set_valign(Gtk.Align.CENTER)
+        self._header_dot.add_css_class("status-dot")
+        self._header_dot.add_css_class("dot-neutral")
+        self._header_printer_lbl = Gtk.Label(label=tr("dashboard.connecting"))
+        self._header_printer_lbl.add_css_class("caption")
+        self._header_printer_lbl.set_max_width_chars(22)
+        self._header_printer_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+        hs_box.append(self._header_dot)
+        hs_box.append(self._header_printer_lbl)
+        self._header_status_btn.set_child(hs_box)
+        header.pack_start(self._header_status_btn)
+
+        self._stack = Adw.ViewStack()
         switcher = Adw.ViewSwitcher(stack=self._stack, policy=Adw.ViewSwitcherPolicy.WIDE)
         header.set_title_widget(switcher)
 
@@ -63,25 +83,45 @@ class MainWindow(Adw.ApplicationWindow):
         about_btn.connect("clicked", self._on_about)
         header.pack_end(about_btn)
 
+        self._header_refresh_btn = Gtk.Button(
+            icon_name="view-refresh-symbolic",
+            tooltip_text=tr("window.refresh_tooltip"),
+        )
+        self._header_refresh_btn.connect("clicked", lambda _b: self.refresh_status_async())
+        header.pack_end(self._header_refresh_btn)
+
         toolbar_view.add_top_bar(header)
+
+        # Non-blocking top error banner (never overlaps fixed bottom Scan/Print/Export bars)
+        self._error_banner = Adw.Banner(title="", button_label=tr("window.banner_dismiss"))
+        self._error_banner.set_revealed(False)
+        self._error_banner.connect("button-clicked", lambda _b: self._error_banner.set_revealed(False))
+        toolbar_view.add_top_bar(self._error_banner)
+
         toolbar_view.set_content(self._stack)
 
         self._dashboard = DashboardPage(
             on_refresh=self.refresh_status_async,
             on_toast=self.show_toast,
+            on_error=self.show_error,
+            on_navigate=self.select_tab,
             get_printer_name=self.get_printer_name,
             get_printer_ip=self.get_printer_ip,
         )
         self._print_page = PrintPage(
             get_printer_name=self.get_printer_name,
             on_toast=self.show_toast,
+            on_error=self.show_error,
             on_printed=self.refresh_status_async,
         )
         self._scan_page = ScanPage(
             get_printer_name=self.get_printer_name,
+            get_printer_ip=self.get_printer_ip,
             get_default_save_dir=lambda: str(self._config.get("default_save_dir", "")),
             on_rediscover_scanners=self.discover_scanners_async,
+            on_scanners_refreshed=self._apply_scanners,
             on_toast=self.show_toast,
+            on_error=self.show_error,
             profiles=list(self._config.get("scan_profiles", []) or []),
             on_profiles_changed=self._on_profiles_changed,
         )
@@ -94,6 +134,7 @@ class MainWindow(Adw.ApplicationWindow):
             config=self._config,
             on_save=self._on_save_config,
             on_rediscover=self.rediscover_all_async,
+            on_theme_changed=self._on_theme_changed,
         )
 
         p1 = self._stack.add_titled(self._dashboard, "dashboard", tr("tab.dashboard"))
@@ -129,11 +170,43 @@ class MainWindow(Adw.ApplicationWindow):
         return self._active_ip
 
     def show_toast(self, message: str) -> None:
-        toast = Adw.Toast(title=message, timeout=4)
+        self._error_banner.set_revealed(False)
+        toast = Adw.Toast(title=message, timeout=3)
         self._toast_overlay.add_toast(toast)
 
+    def show_error(self, message: str) -> None:
+        """Display an error in the top dismissible banner without covering bottom action bars."""
+        clean = " ".join(str(message).splitlines()).strip()
+        self._error_banner.set_title(clean)
+        self._error_banner.set_revealed(True)
+
+    def _update_header_status(self, status: PrinterStatus) -> None:
+        for cls in ("dot-ok", "dot-sleep", "dot-warning", "dot-error", "dot-neutral"):
+            self._header_dot.remove_css_class(cls)
+
+        low_lbl = status.state_label.lower()
+        if not status.online or status.state == "stopped":
+            self._header_dot.add_css_class("dot-error")
+        elif status.state == "processing":
+            self._header_dot.add_css_class("dot-warning")
+        elif any(k in low_lbl for k in ("veille", "sleep", "reposo", "ruhezustand", "standby")):
+            self._header_dot.add_css_class("dot-sleep")
+        else:
+            self._header_dot.add_css_class("dot-ok")
+
+        short_name = status.printer_name or status.model or tr("window.header_no_printer")
+        self._header_printer_lbl.set_text(short_name)
+        tip = f"{status.model or short_name} — {status.state_label}"
+        if status.ip:
+            tip += f" ({status.ip})"
+        self._header_status_btn.set_tooltip_text(tip)
+
+    def _set_loading(self, loading: bool) -> None:
+        self._dashboard.set_loading(loading)
+        self._header_refresh_btn.set_sensitive(not loading)
+
     def rediscover_all_async(self) -> None:
-        self._dashboard.set_loading(True)
+        self._set_loading(True)
         pref_printer = str(self._config.get("printer_name", ""))
         pref_ip = str(self._config.get("printer_ip", ""))
         include_completed = self._dashboard.wants_completed_jobs()
@@ -143,6 +216,7 @@ class MainWindow(Adw.ApplicationWindow):
             selected = pick_default_printer(pref_printer)
             uri = selected.device_uri if selected else ""
             ip = discover_printer_ip(preferred_ip=pref_ip, device_uri=uri)
+            GLib.idle_add(self.discover_scanners_async, ip)
             printer_name = selected.name if selected else pref_printer
             status = get_printer_status(printer_name, ip=ip)
             caps = get_printer_capabilities(printer_name)
@@ -153,9 +227,11 @@ class MainWindow(Adw.ApplicationWindow):
                 self._printers = printers
                 self._active_printer = selected
                 self._active_ip = ip
-                self._dashboard.set_loading(False)
+                self._set_loading(False)
+                self._update_header_status(status)
                 self._dashboard.set_capabilities(caps)
                 self._print_page.set_capabilities(caps)
+                self._print_page.refresh_printer_label()
                 self._scan_page.set_capabilities(caps)
                 self._dashboard.update_status(status, jobs, snmp=snmp)
                 self._maybe_notify_alerts(status)
@@ -164,17 +240,17 @@ class MainWindow(Adw.ApplicationWindow):
             GLib.idle_add(apply_printer)
 
         threading.Thread(target=worker, daemon=True).start()
-        self.discover_scanners_async()
 
-    def discover_scanners_async(self) -> None:
+    def discover_scanners_async(self, printer_ip: Optional[str] = None) -> None:
         pref_scanner = str(self._config.get("scanner_device", ""))
+        ip_hint = (printer_ip or self._active_ip or str(self._config.get("printer_ip", ""))).strip() or None
 
         def worker() -> None:
-            quick = list_scanners(use_full_probe=False)
+            quick = list_scanners(use_full_probe=False, printer_ip=ip_hint)
             if quick:
                 GLib.idle_add(self._apply_scanners, quick, pref_scanner)
 
-            full = list_scanners(use_full_probe=True)
+            full = list_scanners(use_full_probe=True, printer_ip=ip_hint)
             if full or not quick:
                 GLib.idle_add(self._apply_scanners, full, pref_scanner)
 
@@ -186,7 +262,7 @@ class MainWindow(Adw.ApplicationWindow):
         self._settings_page.update_devices(self._printers, self._scanners, detected_ip=self._active_ip or "")
 
     def refresh_status_async(self) -> None:
-        self._dashboard.set_loading(True)
+        self._set_loading(True)
         printer_name = self.get_printer_name()
         ip = self._active_ip
         include_completed = self._dashboard.wants_completed_jobs()
@@ -197,7 +273,8 @@ class MainWindow(Adw.ApplicationWindow):
             jobs = list_jobs(printer_name, include_completed=include_completed)
 
             def apply() -> None:
-                self._dashboard.set_loading(False)
+                self._set_loading(False)
+                self._update_header_status(status)
                 self._dashboard.update_status(status, jobs, snmp=snmp)
                 self._maybe_notify_alerts(status)
 
@@ -243,13 +320,26 @@ class MainWindow(Adw.ApplicationWindow):
         except Exception:
             pass
 
+    def _on_theme_changed(self, scheme: str) -> None:
+        from brother_center.app import apply_color_scheme
+
+        apply_color_scheme(scheme)
+        self._config["color_scheme"] = scheme
+        try:
+            save_config(self._config)
+        except Exception:
+            pass
+
     def _on_save_config(self, new_cfg: dict[str, Any]) -> None:
+        from brother_center.app import apply_color_scheme
+
         prev_lang = get_language()
         self._config = new_cfg
+        apply_color_scheme(str(new_cfg.get("color_scheme", "system")))
         try:
             save_config(new_cfg)
         except Exception as exc:
-            self.show_toast(tr("toast.save_error", error=exc))
+            self.show_error(tr("toast.save_error", error=exc))
             return
 
         new_lang = init_language(str(new_cfg.get("language", "auto")))

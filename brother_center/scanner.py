@@ -5,7 +5,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -25,7 +25,7 @@ PAGE_FORMATS_MM: dict[str, tuple[float, float]] = {
 @dataclass
 class ScanOptions:
     device: str
-    backend: str = "airscan"        # "airscan", "escl", "brother5", "brother4", "brother3", "other"
+    backend: str = "airscan"        # "airscan", "airscan_wsd", "escl", "brother5", "brother4", "brother3", "other"
     source: str = "flatbed"         # "flatbed" ou "adf"
     mode: str = "color"             # "color", "gray", "bw"
     dpi: int = 300
@@ -48,6 +48,22 @@ class ScanCancelledError(Exception):
 def _is_brother_driver(opts: ScanOptions) -> bool:
     return opts.backend in ("brother5", "brother4", "brother3") or opts.device.startswith(
         ("brother5:", "brother4:", "brother3:")
+    )
+
+
+def is_stale_device_open_error(stderr: str) -> bool:
+    """Détecte un échec d'ouverture SANE lié à une URI éphémère ou obsolète (ex: airscan:w1:...)."""
+    low = (stderr or "").lower()
+    if "open of device" not in low:
+        return False
+    return any(
+        needle in low
+        for needle in (
+            "invalid argument",
+            "no such device",
+            "not found",
+            "error during device i/o",
+        )
     )
 
 
@@ -91,7 +107,7 @@ class ScannerController:
             cmd.extend(["--mode", mode_map.get(opts.mode, "24bit Color[Fast]")])
             source_val = "Automatic Document Feeder(left aligned)" if opts.source == "adf" else "FlatBed"
             cmd.extend(["--source", source_val])
-        elif opts.backend in ("airscan", "escl") or opts.device.startswith(("airscan:", "escl:")):
+        elif opts.backend in ("airscan", "airscan_wsd", "escl") or opts.device.startswith(("airscan:", "escl:")):
             # airscan / eSCL supporte Color et Gray (bw est post-traité via Pillow si demandé)
             mode_val = "Gray" if opts.mode in ("gray", "bw") else "Color"
             cmd.extend(["--mode", mode_val])
@@ -132,12 +148,30 @@ class ScannerController:
                 work = work.convert("L").point(lambda p: 255 if p > 165 else 0, mode="1").convert("L")
             work.save(path, "PNG")
 
+    def _run_scanimage(self, cmd: list[str]) -> tuple[int, str]:
+        self._proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            encoding="utf-8",
+            errors="replace",
+        )
+        _, stderr = self._proc.communicate()
+        rc = self._proc.returncode
+        self._proc = None
+        return rc, stderr or ""
+
     def scan(
         self,
         opts: ScanOptions,
         on_status: Optional[Callable[[str], None]] = None,
+        resolve_fallback: Optional[Callable[[str], Optional[tuple[str, str]]]] = None,
     ) -> list[ScannedPage]:
-        """Lance une numérisation (1 page sur vitre ou multi-pages via ADF)."""
+        """Lance une numérisation (1 page sur vitre ou multi-pages via ADF).
+
+        En cas d'échec d'ouverture sur un périphérique éphémère (ex: airscan:w1:...),
+        tente une re-détection automatique via ``resolve_fallback`` puis relance une fois.
+        """
         self._cancelled = False
         self._counter += 1
         batch_dir = self._work_dir / f"run_{self._counter}"
@@ -146,33 +180,46 @@ class ScannerController:
         is_batch = opts.source == "adf"
         target = batch_dir / ("page_%04d.png" if is_batch else "page_0001.png")
 
-        cmd = self._build_command(opts, target, is_batch=is_batch)
+        active_opts = opts
+        cmd = self._build_command(active_opts, target, is_batch=is_batch)
         if on_status:
             on_status(tr("scan.status_flatbed") if not is_batch else tr("scan.status_adf"))
 
-        self._proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        _, stderr = self._proc.communicate()
-        rc = self._proc.returncode
-        self._proc = None
-
+        rc, stderr = self._run_scanimage(cmd)
         if self._cancelled:
             raise ScanCancelledError(tr("scan.err_cancelled"))
 
         files = sorted(p for p in batch_dir.glob("page_*.png") if p.stat().st_size > 0)
 
+        # Auto-récupération si l'URI SANE a changé entre la détection et le scan (airscan:e0/w1, DHCP...)
+        if not files and resolve_fallback is not None and is_stale_device_open_error(stderr):
+            if on_status:
+                on_status(tr("scan.status_reconnecting"))
+            fallback = resolve_fallback(active_opts.device)
+            if self._cancelled:
+                raise ScanCancelledError(tr("scan.err_cancelled"))
+            if fallback is not None:
+                new_device, new_backend = fallback
+                if new_device and new_device != active_opts.device:
+                    for leftover in batch_dir.glob("page_*.png"):
+                        leftover.unlink(missing_ok=True)
+                    active_opts = replace(active_opts, device=new_device, backend=new_backend)
+                    cmd = self._build_command(active_opts, target, is_batch=is_batch)
+                    if on_status:
+                        on_status(tr("scan.status_flatbed") if not is_batch else tr("scan.status_adf"))
+                    rc, stderr = self._run_scanimage(cmd)
+                    if self._cancelled:
+                        raise ScanCancelledError(tr("scan.err_cancelled"))
+                    files = sorted(p for p in batch_dir.glob("page_*.png") if p.stat().st_size > 0)
+
         # Avec --batch sur ADF, scanimage termine souvent avec code 7 ("Document feeder out of documents")
         # alors que toutes les feuilles ont bien été numérisées.
         if not files:
-            msg = (stderr or "").strip()
+            msg = stderr.strip()
             low = msg.lower()
             if "out of documents" in low or "no documents" in low:
                 raise RuntimeError(tr("scan.err_adf_empty"))
-            if is_batch and ("unrecognized option" in low or "invalid argument" in low):
+            if is_batch and "open of device" not in low and ("unrecognized option" in low or "invalid argument" in low):
                 raise RuntimeError(tr("scan.err_no_adf"))
             if rc != 0:
                 raise RuntimeError(msg or tr("scan.err_scanimage_failed", code=rc))
@@ -180,8 +227,8 @@ class ScannerController:
 
         pages: list[ScannedPage] = []
         for p in files:
-            self._post_process(p, opts)
-            pages.append(ScannedPage(path=p, dpi=opts.dpi))
+            self._post_process(p, active_opts)
+            pages.append(ScannedPage(path=p, dpi=active_opts.dpi))
         return pages
 
 
@@ -268,7 +315,8 @@ def export_pages_pdf(pages: list[ScannedPage], destination: Path, enable_ocr: bo
             proc = subprocess.run(
                 ["ocrmypdf", "--skip-text", "-l", tess_lang, str(destination), str(tmp_ocr)],
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=120,
                 check=False,
             )
@@ -283,7 +331,8 @@ def export_pages_pdf(pages: list[ScannedPage], destination: Path, enable_ocr: bo
                 proc = subprocess.run(
                     ["tesseract", str(pages[0].path), str(out_base), "-l", tess_lang, "pdf"],
                     capture_output=True,
-                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=90,
                     check=False,
                 )
@@ -292,7 +341,8 @@ def export_pages_pdf(pages: list[ScannedPage], destination: Path, enable_ocr: bo
                     subprocess.run(
                         ["tesseract", str(pages[0].path), str(out_base), "-l", "eng", "pdf"],
                         capture_output=True,
-                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
                         timeout=90,
                         check=False,
                     )

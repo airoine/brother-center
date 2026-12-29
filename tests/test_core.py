@@ -12,7 +12,16 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from brother_center.discovery import BRSANE_LINE_RE, _classify_scanner, _extract_valid_ipv4
+from brother_center.discovery import (
+    BRSANE_LINE_RE,
+    DiscoveredScanner,
+    _classify_scanner,
+    _extract_escl_model,
+    _extract_valid_ipv4,
+    _parse_airscan_discover,
+    list_scanners,
+    pick_fallback_scanner,
+)
 from brother_center.i18n import (
     LOCALES_DIR,
     available_languages,
@@ -30,13 +39,14 @@ from brother_center.ipp_client import (
 )
 from brother_center.printer import PrintOptions, build_cups_options, generate_color_test_page
 from brother_center.scanner import (
-    ScannedPage,
     ScanOptions,
+    ScannedPage,
     ScannerController,
     compose_id_card_pdf,
     crop_page_image,
     export_pages_images,
     export_pages_pdf,
+    is_stale_device_open_error,
     rotate_page_image,
 )
 from brother_center.snmp_client import _decode_oid, _encode_oid, parse_snmp_supplies, query_snmp_maintenance
@@ -217,6 +227,17 @@ class TestDiscovery(unittest.TestCase):
             ("airscan", "Brother MFC-L2710DW (AirScan / eSCL)"),
         )
         self.assertEqual(
+            _classify_scanner("airscan:w1:Brother DCP-L3560CDW series", "WSD Brother DCP-L3560CDW series ip=192.0.2.46"),
+            ("airscan_wsd", "Brother DCP-L3560CDW series (AirScan / WSD)"),
+        )
+        self.assertEqual(
+            _classify_scanner(
+                "airscan:escl:Brother DCP-L3560CDW series:http://192.0.2.46:80/eSCL/",
+                "",
+            ),
+            ("airscan", "Brother DCP-L3560CDW series (AirScan / eSCL)"),
+        )
+        self.assertEqual(
             _classify_scanner("brother5:net1;dev0", "Brother DCP-L3560CDW DCP-L3560CDW"),
             ("brother5", "Brother DCP-L3560CDW (Brother Driver)"),
         )
@@ -224,6 +245,91 @@ class TestDiscovery(unittest.TestCase):
             _classify_scanner("brother4:bus2;dev3", "Brother MFC-J491DW"),
             ("brother4", "Brother MFC-J491DW (USB)"),
         )
+
+    def test_parse_airscan_discover_prefers_ipv4_escl(self) -> None:
+        sample = """
+[devices]
+  Brother DCP-L3560CDW series = https://[fe80::1%253]:443/eSCL/, eSCL
+  Brother DCP-L3560CDW series = https://192.0.2.46:443/eSCL/, eSCL
+  Brother DCP-L3560CDW series = http://192.0.2.46:80/eSCL/, eSCL
+  Brother DCP-L3560CDW series = http://192.0.2.46:80/WebServices/ScannerService, WSD
+  Legacy WSD Only = http://192.0.2.50:80/WebServices/ScannerService, WSD
+"""
+        found = _parse_airscan_discover(sample)
+        self.assertEqual(len(found), 2)
+        by_ip = {s.ip: s for s in found}
+        self.assertEqual(
+            by_ip["192.0.2.46"].device,
+            "airscan:escl:Brother DCP-L3560CDW series:http://192.0.2.46:80/eSCL/",
+        )
+        self.assertEqual(by_ip["192.0.2.46"].backend, "airscan")
+        self.assertEqual(
+            by_ip["192.0.2.50"].device,
+            "airscan:wsd:Legacy WSD Only:http://192.0.2.50:80/WebServices/ScannerService",
+        )
+        self.assertEqual(by_ip["192.0.2.50"].backend, "airscan_wsd")
+
+    def test_extract_escl_model(self) -> None:
+        xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<scan:ScannerCapabilities xmlns:scan="http://schemas.hp.com/imaging/escl/2011/05/03" '
+            'xmlns:pwg="http://www.pwg.org/schemas/2010/12/sm">'
+            "<pwg:MakeAndModel>Brother DCP-L3560CDW series</pwg:MakeAndModel>"
+            "</scan:ScannerCapabilities>"
+        )
+        self.assertEqual(_extract_escl_model(xml), "Brother DCP-L3560CDW series")
+
+    def test_list_scanners_replaces_ephemeral_w1_with_direct_escl(self) -> None:
+        direct_entry = DiscoveredScanner(
+            device="airscan:escl:Brother DCP-L3560CDW series:http://192.0.2.46:80/eSCL/",
+            label="Brother DCP-L3560CDW series (AirScan / eSCL)",
+            backend="airscan",
+            ip="192.0.2.46",
+        )
+        scanimage_out = (
+            "device `brother5:net1;dev0' is a Brother DCP-L3560CDW DCP-L3560CDW\n"
+            "device `airscan:w1:Brother DCP-L3560CDW series' is a WSD Brother DCP-L3560CDW series ip=192.0.2.46\n"
+        )
+
+        class _FakeProc:
+            stdout = scanimage_out
+
+        with (
+            patch("brother_center.discovery._has_sane_airscan", return_value=True),
+            patch("brother_center.discovery._discover_airscan_direct", return_value=[direct_entry]),
+            patch("shutil.which", return_value="/usr/bin/scanimage"),
+            patch("subprocess.run", return_value=_FakeProc()),
+        ):
+            scanners = list_scanners(use_full_probe=True, printer_ip="192.0.2.46")
+
+        devs = [s.device for s in scanners]
+        self.assertEqual(devs[0], direct_entry.device)
+        self.assertIn("brother5:net1;dev0", devs)
+        self.assertNotIn("airscan:w1:Brother DCP-L3560CDW series", devs)
+
+    def test_pick_fallback_scanner(self) -> None:
+        direct = DiscoveredScanner(
+            device="airscan:escl:Brother DCP-L3560CDW series:http://192.0.2.46:80/eSCL/",
+            label="Brother DCP-L3560CDW series (AirScan / eSCL)",
+            backend="airscan",
+            ip="192.0.2.46",
+        )
+        br5 = DiscoveredScanner(
+            device="brother5:net1;dev0",
+            label="Brother DCP-L3560CDW (Brother Driver)",
+            backend="brother5",
+            ip="192.0.2.46",
+        )
+        stale = DiscoveredScanner(
+            device="airscan:w1:Brother DCP-L3560CDW series",
+            label="Brother DCP-L3560CDW series (AirScan / WSD)",
+            backend="airscan_wsd",
+            ip="192.0.2.46",
+        )
+        picked = pick_fallback_scanner(stale.device, [stale, br5, direct])
+        self.assertIsNotNone(picked)
+        assert picked is not None
+        self.assertEqual(picked.device, direct.device)
 
     def test_brsane_line_regex(self) -> None:
         m = BRSANE_LINE_RE.match("* HL-L2390DW [   192.168.0.55]  HL-L2390DW")
@@ -312,6 +418,80 @@ class TestScanner(unittest.TestCase):
             id_pdf = compose_id_card_pdf(sp1, sp2, tdir / "id_card.pdf")
             self.assertTrue(id_pdf.is_file())
             self.assertGreater(id_pdf.stat().st_size, 1000)
+
+    def test_stale_device_open_error_detection(self) -> None:
+        self.assertTrue(
+            is_stale_device_open_error(
+                "scanimage: open of device airscan:w1:Brother DCP-L3560CDW series failed: Invalid argument"
+            )
+        )
+        self.assertFalse(
+            is_stale_device_open_error(
+                "scanimage: setting of option --resolution failed (Invalid argument)"
+            )
+        )
+
+    @patch("shutil.which", return_value="/usr/bin/scanimage")
+    def test_scan_auto_recovers_from_stale_airscan_w1(self, _mock_which) -> None:
+        ctrl = ScannerController()
+        calls: list[list[str]] = []
+
+        def fake_run(cmd: list[str]) -> tuple[int, str]:
+            calls.append(cmd)
+            if len(calls) == 1:
+                return (
+                    1,
+                    "scanimage: open of device airscan:w1:Brother DCP-L3560CDW series failed: Invalid argument",
+                )
+            out_idx = cmd.index("-o") + 1
+            Image.new("RGB", (100, 140), "white").save(cmd[out_idx], "PNG")
+            return 0, ""
+
+        try:
+            with patch.object(ctrl, "_run_scanimage", side_effect=fake_run):
+                pages = ctrl.scan(
+                    ScanOptions(
+                        device="airscan:w1:Brother DCP-L3560CDW series",
+                        backend="airscan_wsd",
+                        source="flatbed",
+                        mode="color",
+                        dpi=300,
+                    ),
+                    resolve_fallback=lambda _old: (
+                        "airscan:escl:Brother DCP-L3560CDW series:http://192.0.2.46:80/eSCL/",
+                        "airscan",
+                    ),
+                )
+            self.assertEqual(len(pages), 1)
+            self.assertEqual(len(calls), 2)
+            self.assertIn("airscan:w1:Brother DCP-L3560CDW series", calls[0])
+            self.assertIn(
+                "airscan:escl:Brother DCP-L3560CDW series:http://192.0.2.46:80/eSCL/",
+                calls[1],
+            )
+        finally:
+            ctrl.cleanup()
+
+    @patch("shutil.which", return_value="/usr/bin/scanimage")
+    def test_adf_open_failure_not_misreported_as_no_adf(self, _mock_which) -> None:
+        init_language("en")
+        ctrl = ScannerController()
+        err_text = "scanimage: open of device airscan:w1:Brother DCP-L3560CDW series failed: Invalid argument"
+        try:
+            with patch.object(ctrl, "_run_scanimage", return_value=(1, err_text)):
+                with self.assertRaises(RuntimeError) as ctx:
+                    ctrl.scan(
+                        ScanOptions(
+                            device="airscan:w1:Brother DCP-L3560CDW series",
+                            backend="airscan_wsd",
+                            source="adf",
+                            mode="color",
+                            dpi=300,
+                        )
+                    )
+            self.assertIn("open of device", str(ctx.exception))
+        finally:
+            ctrl.cleanup()
 
 
 if __name__ == "__main__":

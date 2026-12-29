@@ -1,4 +1,4 @@
-"""Dashboard tab: printer identity/icon, supplies, optional RFC 3805 SNMP maintenance, and CUPS queue."""
+"""Dashboard tab: compact 2-column control center with quick actions, supplies, SNMP KPIs, and CUPS queue."""
 
 from __future__ import annotations
 
@@ -9,24 +9,32 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 
 from brother_center.i18n import tr
 from brother_center.ipp_client import PrinterStatus, TonerInfo, format_uptime, translate_reason
-from brother_center.printer import PrintJob, PrinterCapabilities, cancel_job, list_jobs, pause_printer, print_test_page, resume_printer
+from brother_center.printer import (
+    PrintJob,
+    PrinterCapabilities,
+    cancel_job,
+    list_jobs,
+    pause_printer,
+    print_test_page,
+    resume_printer,
+)
 from brother_center.snmp_client import MaintenanceSupply, SnmpMaintenanceInfo
 
 
 class TonerBarRow(Gtk.Box):
-    """Colored progress bar for a single toner / ink cartridge."""
+    """Compact colored progress bar for a single toner / ink cartridge."""
 
     def __init__(self, toner: TonerInfo) -> None:
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self.add_css_class("toner-card")
 
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         dot = Gtk.Box()
-        dot.set_size_request(14, 14)
+        dot.set_size_request(11, 11)
         dot.set_valign(Gtk.Align.CENTER)
         dot.add_css_class("toner-dot")
         dot.add_css_class(self._css_class_for(toner.code))
@@ -34,6 +42,7 @@ class TonerBarRow(Gtk.Box):
         name_lbl = Gtk.Label(label=toner.label, xalign=0)
         name_lbl.add_css_class("heading")
         name_lbl.set_hexpand(True)
+        name_lbl.set_ellipsize(Pango.EllipsizeMode.END)
 
         pct_text = f"{toner.level} %" if toner.level >= 0 else tr("dashboard.level_unknown")
         pct_lbl = Gtk.Label(label=pct_text, xalign=1)
@@ -78,22 +87,27 @@ class MaintenanceSupplyRow(Gtk.Box):
     """Compact progress/status row for an RFC 3805 maintenance unit (drum, belt, fuser, waste box)."""
 
     def __init__(self, item: MaintenanceSupply) -> None:
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=3)
         self.add_css_class("toner-card")
 
-        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         lbl = Gtk.Label(label=item.description, xalign=0)
         lbl.set_hexpand(True)
+        lbl.set_ellipsize(Pango.EllipsizeMode.END)
+        lbl.set_tooltip_text(item.description)
 
-        if item.percent >= 0 and item.remaining is not None and item.max_capacity:
-            val_text = tr("dashboard.maint_remaining", pct=item.percent, rem=item.remaining, max=item.max_capacity)
-        elif item.percent >= 0:
+        if item.percent >= 0:
             val_text = f"{item.percent} %"
+            if item.remaining is not None and item.max_capacity:
+                self.set_tooltip_text(
+                    tr("dashboard.maint_remaining", pct=item.percent, rem=item.remaining, max=item.max_capacity)
+                )
         else:
             val_text = tr("dashboard.maint_ok") if item.status_ok else tr("dashboard.maint_replace")
 
         val_lbl = Gtk.Label(label=val_text, xalign=1)
         val_lbl.add_css_class("numeric")
+        val_lbl.add_css_class("caption")
         if not item.status_ok:
             val_lbl.add_css_class("error")
         else:
@@ -107,11 +121,13 @@ class MaintenanceSupplyRow(Gtk.Box):
             bar = Gtk.ProgressBar()
             bar.set_fraction(max(0.0, min(1.0, item.percent / 100.0)))
             bar.add_css_class("maint-bar")
+            if not item.status_ok or item.percent <= 15:
+                bar.add_css_class("maint-low")
             self.append(bar)
 
 
 class DashboardPage(Gtk.ScrolledWindow):
-    """Main dashboard: printer identity, supplies, optional SNMP maintenance, and CUPS queue."""
+    """Compact 2-column control center: hero quick actions, supplies, SNMP KPIs, maintenance, and queue."""
 
     def __init__(
         self,
@@ -119,56 +135,62 @@ class DashboardPage(Gtk.ScrolledWindow):
         on_toast: Callable[[str], None],
         get_printer_name: Callable[[], str],
         get_printer_ip: Callable[[], Optional[str]],
+        on_navigate: Optional[Callable[[str], None]] = None,
+        on_error: Optional[Callable[[str], None]] = None,
     ) -> None:
         super().__init__()
         self.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self._on_refresh = on_refresh
         self._on_toast = on_toast
+        self._on_error = on_error or on_toast
+        self._on_navigate = on_navigate
         self._get_printer_name = get_printer_name
         self._get_printer_ip = get_printer_ip
         self._current_status: Optional[PrinterStatus] = None
         self._capabilities: PrinterCapabilities = PrinterCapabilities()
         self._show_completed = False
 
-        clamp = Adw.Clamp(maximum_size=880, tightening_threshold=600)
-        clamp.set_margin_top(20)
-        clamp.set_margin_bottom(28)
+        clamp = Adw.Clamp(maximum_size=1180, tightening_threshold=760)
+        clamp.set_margin_top(14)
+        clamp.set_margin_bottom(18)
         clamp.set_margin_start(16)
         clamp.set_margin_end(16)
 
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=20)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         clamp.set_child(root)
         self.set_child(clamp)
 
-        # --- Printer hero card ---
-        hero = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        # --- Hero identity & quick action bar ---
+        hero = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         hero.add_css_class("card")
         hero.add_css_class("hero-card")
 
         top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
 
-        # Real printer icon from IPP printer-icons when available, fallback to symbolic icon
         self._icon_stack = Gtk.Stack()
-        self._icon_stack.set_size_request(56, 56)
+        self._icon_stack.set_size_request(48, 48)
         self._icon_stack.set_valign(Gtk.Align.CENTER)
         fallback_ico = Gtk.Image.new_from_icon_name("printer-symbolic")
-        fallback_ico.set_pixel_size(48)
+        fallback_ico.set_pixel_size(40)
         fallback_ico.add_css_class("accent")
         self._icon_stack.add_named(fallback_ico, "symbolic")
 
         self._printer_pic = Gtk.Picture()
-        self._printer_pic.set_size_request(56, 56)
+        self._printer_pic.set_size_request(48, 48)
         self._printer_pic.set_can_shrink(True)
         self._printer_pic.set_content_fit(Gtk.ContentFit.CONTAIN)
         self._icon_stack.add_named(self._printer_pic, "photo")
         self._icon_stack.set_visible_child_name("symbolic")
 
-        title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         title_box.set_hexpand(True)
         self._model_lbl = Gtk.Label(label=tr("dashboard.searching_printer"), xalign=0)
         self._model_lbl.add_css_class("title-2")
+        self._model_lbl.set_ellipsize(Pango.EllipsizeMode.END)
         self._meta_lbl = Gtk.Label(label=tr("dashboard.querying_network"), xalign=0)
         self._meta_lbl.add_css_class("dim-label")
+        self._meta_lbl.add_css_class("caption")
+        self._meta_lbl.set_ellipsize(Pango.EllipsizeMode.END)
         title_box.append(self._model_lbl)
         title_box.append(self._meta_lbl)
 
@@ -191,26 +213,68 @@ class DashboardPage(Gtk.ScrolledWindow):
         self._alert_box.append(self._alert_lbl)
         hero.append(self._alert_box)
 
-        actions = Gtk.FlowBox()
-        actions.set_selection_mode(Gtk.SelectionMode.NONE)
-        actions.set_column_spacing(8)
-        actions.set_row_spacing(8)
-        actions.set_homogeneous(False)
-        actions.set_max_children_per_line(6)
+        # Quick actions row: primary task shortcuts left, printer utilities right
+        actions_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
 
-        self._btn_refresh = self._make_action_btn(tr("dashboard.btn_refresh"), "view-refresh-symbolic", self._handle_refresh_clicked)
-        self._btn_web = self._make_action_btn(tr("dashboard.btn_web_ui"), "web-browser-symbolic", self._handle_open_web)
-        self._btn_test = self._make_action_btn(tr("dashboard.btn_test_page_color"), "document-print-symbolic", self._handle_test_page)
-        self._btn_pause = self._make_action_btn(tr("dashboard.btn_pause"), "media-playback-pause-symbolic", self._handle_toggle_pause)
-        self._btn_cups = self._make_action_btn(tr("dashboard.btn_cups"), "preferences-system-symbolic", self._handle_open_cups)
+        btn_quick_print = self._make_action_btn(
+            tr("dashboard.quick_print"),
+            "document-print-symbolic",
+            lambda _b: self._navigate("print"),
+        )
+        btn_quick_print.add_css_class("suggested-action")
 
-        for btn in (self._btn_refresh, self._btn_web, self._btn_test, self._btn_pause, self._btn_cups):
-            actions.append(btn)
+        btn_quick_scan = self._make_action_btn(
+            tr("dashboard.quick_scan"),
+            "scanner-symbolic",
+            lambda _b: self._navigate("scan"),
+        )
 
-        hero.append(actions)
+        actions_bar.append(btn_quick_print)
+        actions_bar.append(btn_quick_scan)
+
+        spacer = Gtk.Box()
+        spacer.set_hexpand(True)
+        actions_bar.append(spacer)
+
+        self._btn_test = self._make_action_btn(
+            tr("dashboard.btn_test_page_color"),
+            "preferences-color-symbolic",
+            self._handle_test_page,
+        )
+        self._btn_pause = self._make_action_btn(
+            tr("dashboard.btn_pause"),
+            "media-playback-pause-symbolic",
+            self._handle_toggle_pause,
+        )
+        self._btn_web = self._make_action_btn(
+            tr("dashboard.btn_web_ui"),
+            "web-browser-symbolic",
+            self._handle_open_web,
+        )
+        self._btn_cups = Gtk.Button(
+            icon_name="preferences-system-symbolic",
+            tooltip_text=tr("dashboard.btn_cups"),
+        )
+        self._btn_cups.connect("clicked", self._handle_open_cups)
+
+        for btn in (self._btn_test, self._btn_pause, self._btn_web, self._btn_cups):
+            actions_bar.append(btn)
+
+        hero.append(actions_bar)
         root.append(hero)
 
-        # --- Supply levels section ---
+        # --- 2-column main control center ---
+        columns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
+        columns.set_homogeneous(True)
+        root.append(columns)
+
+        # === LEFT COLUMN: Supply levels + SNMP maintenance units ===
+        left_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        left_col.set_hexpand(True)
+        columns.append(left_col)
+
+        # Supplies panel
+        toner_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         toner_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         toner_title = Gtk.Label(label=tr("dashboard.supplies_title"), xalign=0)
         toner_title.add_css_class("title-4")
@@ -218,42 +282,92 @@ class DashboardPage(Gtk.ScrolledWindow):
         self._toner_source_lbl = Gtk.Label(label="", xalign=1)
         self._toner_source_lbl.add_css_class("dim-label")
         self._toner_source_lbl.add_css_class("caption")
+        self._toner_source_lbl.set_ellipsize(Pango.EllipsizeMode.END)
         toner_header.append(toner_title)
         toner_header.append(self._toner_source_lbl)
-        root.append(toner_header)
+        toner_box.append(toner_header)
 
-        self._toner_grid = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self._toner_grid = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self._toner_grid.add_css_class("card")
         self._toner_grid.add_css_class("toners-panel")
         self._toner_placeholder = Gtk.Label(label=tr("dashboard.supplies_loading"))
         self._toner_placeholder.add_css_class("dim-label")
-        self._toner_placeholder.set_margin_top(12)
-        self._toner_placeholder.set_margin_bottom(12)
+        self._toner_placeholder.set_margin_top(10)
+        self._toner_placeholder.set_margin_bottom(10)
         self._toner_grid.append(self._toner_placeholder)
-        root.append(self._toner_grid)
+        toner_box.append(self._toner_grid)
+        left_col.append(toner_box)
 
-        # --- Optional Counters & Maintenance section (RFC 3805 SNMP + IPP trays) ---
-        # Hidden automatically if the printer doesn't expose SNMP or tray info.
-        self._maint_section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        self._maint_section.set_visible(False)
+        # Optional SNMP maintenance units card (hidden if unavailable)
+        self._maint_units_section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self._maint_units_section.set_visible(False)
 
-        maint_title = Gtk.Label(label=tr("dashboard.maint_title"), xalign=0)
-        maint_title.add_css_class("title-4")
-        self._maint_section.append(maint_title)
+        maint_units_title = Gtk.Label(label=tr("dashboard.maint_units_title"), xalign=0)
+        maint_units_title.add_css_class("title-4")
+        self._maint_units_section.append(maint_units_title)
 
-        self._maint_group = Adw.PreferencesGroup()
-        self._maint_rows: list[Gtk.Widget] = []
-        self._maint_section.append(self._maint_group)
-
-        self._maint_supplies_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self._maint_supplies_grid = Gtk.Grid()
+        self._maint_supplies_grid.set_column_spacing(16)
+        self._maint_supplies_grid.set_row_spacing(8)
+        self._maint_supplies_grid.set_column_homogeneous(True)
+        self._maint_supplies_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self._maint_supplies_card.add_css_class("card")
         self._maint_supplies_card.add_css_class("toners-panel")
-        self._maint_supplies_card.set_visible(False)
-        self._maint_section.append(self._maint_supplies_card)
+        self._maint_supplies_card.append(self._maint_supplies_grid)
+        self._maint_units_section.append(self._maint_supplies_card)
+        left_col.append(self._maint_units_section)
 
-        root.append(self._maint_section)
+        # === RIGHT COLUMN: Machine KPIs (pages / trays / serial) + Print queue ===
+        right_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        right_col.set_hexpand(True)
+        columns.append(right_col)
 
-        # --- Print queue section ---
+        # Optional KPI row (pages printed + paper trays)
+        self._kpi_section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self._kpi_section.set_visible(False)
+
+        self._kpi_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        self._kpi_row.set_homogeneous(True)
+
+        # Pages printed tile
+        self._kpi_pages_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        self._kpi_pages_card.add_css_class("card")
+        self._kpi_pages_card.add_css_class("kpi-tile")
+        pages_cap = Gtk.Label(label=tr("dashboard.kpi_pages"), xalign=0)
+        pages_cap.add_css_class("dim-label")
+        pages_cap.add_css_class("caption")
+        self._kpi_pages_val = Gtk.Label(label="—", xalign=0)
+        self._kpi_pages_val.add_css_class("kpi-value")
+        self._kpi_pages_val.add_css_class("numeric")
+        self._kpi_serial_lbl = Gtk.Label(label="", xalign=0)
+        self._kpi_serial_lbl.add_css_class("dim-label")
+        self._kpi_serial_lbl.add_css_class("caption")
+        self._kpi_serial_lbl.set_selectable(True)
+        self._kpi_serial_lbl.set_visible(False)
+        self._kpi_pages_card.append(pages_cap)
+        self._kpi_pages_card.append(self._kpi_pages_val)
+        self._kpi_pages_card.append(self._kpi_serial_lbl)
+        self._kpi_row.append(self._kpi_pages_card)
+
+        # Paper trays tile
+        self._kpi_trays_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        self._kpi_trays_card.add_css_class("card")
+        self._kpi_trays_card.add_css_class("kpi-tile")
+        trays_cap = Gtk.Label(label=tr("dashboard.kpi_trays"), xalign=0)
+        trays_cap.add_css_class("dim-label")
+        trays_cap.add_css_class("caption")
+        self._kpi_trays_val = Gtk.Label(label="", xalign=0)
+        self._kpi_trays_val.set_wrap(True)
+        self._kpi_trays_val.add_css_class("heading")
+        self._kpi_trays_card.append(trays_cap)
+        self._kpi_trays_card.append(self._kpi_trays_val)
+        self._kpi_row.append(self._kpi_trays_card)
+
+        self._kpi_section.append(self._kpi_row)
+        right_col.append(self._kpi_section)
+
+        # Print queue section
+        queue_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         queue_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         queue_title = Gtk.Label(label=tr("dashboard.queue_title"), xalign=0)
         queue_title.add_css_class("title-4")
@@ -263,12 +377,17 @@ class DashboardPage(Gtk.ScrolledWindow):
         self._chk_completed.connect("toggled", self._on_toggle_completed)
         queue_header.append(queue_title)
         queue_header.append(self._chk_completed)
-        root.append(queue_header)
+        queue_box.append(queue_header)
 
         self._jobs_group = Adw.PreferencesGroup()
         self._job_rows: list[Gtk.Widget] = []
-        root.append(self._jobs_group)
+        queue_box.append(self._jobs_group)
+        right_col.append(queue_box)
         self._render_jobs([])
+
+    def _navigate(self, tab_name: str) -> None:
+        if self._on_navigate:
+            self._on_navigate(tab_name)
 
     def _make_action_btn(self, label: str, icon_name: str, callback: Callable[[Gtk.Button], None]) -> Gtk.Button:
         btn = Gtk.Button()
@@ -289,7 +408,7 @@ class DashboardPage(Gtk.ScrolledWindow):
                 lbl.set_text(tr("dashboard.btn_test_page_color") if caps.color_supported else tr("dashboard.btn_test_page"))
 
     def set_loading(self, loading: bool) -> None:
-        self._btn_refresh.set_sensitive(not loading)
+        self._btn_test.set_sensitive(not loading and bool(self._current_status and self._current_status.printer_name))
 
     def update_status(
         self,
@@ -299,7 +418,6 @@ class DashboardPage(Gtk.ScrolledWindow):
     ) -> None:
         self._current_status = status
 
-        # Real printer icon if fetched via IPP printer-icons
         if status.icon_path and status.icon_path.is_file():
             try:
                 self._printer_pic.set_paintable(Gdk.Texture.new_from_filename(str(status.icon_path)))
@@ -373,67 +491,61 @@ class DashboardPage(Gtk.ScrolledWindow):
         else:
             empty = Gtk.Label(label=tr("dashboard.supplies_empty"))
             empty.add_css_class("dim-label")
-            empty.set_margin_top(12)
-            empty.set_margin_bottom(12)
+            empty.set_margin_top(10)
+            empty.set_margin_bottom(10)
             self._toner_grid.append(empty)
 
         self._render_maintenance(status, snmp)
         self._render_jobs(jobs)
 
     def _render_maintenance(self, status: PrinterStatus, snmp: Optional[SnmpMaintenanceInfo]) -> None:
-        for row in self._maint_rows:
-            self._maint_group.remove(row)
-        self._maint_rows.clear()
-        while child := self._maint_supplies_card.get_first_child():
-            self._maint_supplies_card.remove(child)
+        while child := self._maint_supplies_grid.get_first_child():
+            self._maint_supplies_grid.remove(child)
 
         has_snmp = bool(snmp and snmp.available)
+        has_pages = bool(has_snmp and snmp is not None and (snmp.total_pages is not None or snmp.serial_number))
         has_trays = bool(status.input_trays)
-        if not has_snmp and not has_trays:
-            self._maint_section.set_visible(False)
-            return
 
-        if has_snmp and snmp is not None:
+        # KPI cards (right column top)
+        if has_pages and snmp is not None:
             if snmp.total_pages is not None:
-                row = Adw.ActionRow(title=tr("dashboard.total_pages"))
-                val = Gtk.Label(label=f"{snmp.total_pages:,}".replace(",", " "))
-                val.add_css_class("heading")
-                val.add_css_class("numeric")
-                row.add_suffix(val)
-                self._maint_group.add(row)
-                self._maint_rows.append(row)
-
+                self._kpi_pages_val.set_text(f"{snmp.total_pages:,}".replace(",", " "))
+            else:
+                self._kpi_pages_val.set_text("—")
             if snmp.serial_number:
-                row = Adw.ActionRow(title=tr("dashboard.serial_number"))
-                val = Gtk.Label(label=snmp.serial_number)
-                val.add_css_class("dim-label")
-                val.set_selectable(True)
-                row.add_suffix(val)
-                self._maint_group.add(row)
-                self._maint_rows.append(row)
+                self._kpi_serial_lbl.set_text(f"{tr('dashboard.serial_number')}: {snmp.serial_number}")
+                self._kpi_serial_lbl.set_visible(True)
+            else:
+                self._kpi_serial_lbl.set_visible(False)
+            self._kpi_pages_card.set_visible(True)
+        else:
+            self._kpi_pages_card.set_visible(False)
 
         if has_trays:
-            tray_parts: list[str] = []
+            tray_lines: list[str] = []
             for t in status.input_trays:
                 part = t.name
                 if t.max_capacity:
                     part += f" ({t.max_capacity})"
                 if t.is_empty:
                     part += f" — {tr('dashboard.tray_empty')}"
-                tray_parts.append(part)
-            row = Adw.ActionRow(title=tr("dashboard.trays_label"), subtitle=" • ".join(tray_parts))
-            self._maint_group.add(row)
-            self._maint_rows.append(row)
-
-        if has_snmp and snmp is not None and snmp.supplies:
-            for item in snmp.supplies:
-                self._maint_supplies_card.append(MaintenanceSupplyRow(item))
-            self._maint_supplies_card.set_visible(True)
+                tray_lines.append(part)
+            self._kpi_trays_val.set_text("\n".join(tray_lines))
+            self._kpi_trays_card.set_visible(True)
         else:
-            self._maint_supplies_card.set_visible(False)
+            self._kpi_trays_card.set_visible(False)
 
-        self._maint_group.set_visible(bool(self._maint_rows))
-        self._maint_section.set_visible(bool(self._maint_rows) or self._maint_supplies_card.get_visible())
+        self._kpi_section.set_visible(has_pages or has_trays)
+
+        # Maintenance units (left column below toners, compact 2-column grid)
+        if has_snmp and snmp is not None and snmp.supplies:
+            for idx, item in enumerate(snmp.supplies):
+                col = idx % 2
+                row = idx // 2
+                self._maint_supplies_grid.attach(MaintenanceSupplyRow(item), col, row, 1, 1)
+            self._maint_units_section.set_visible(True)
+        else:
+            self._maint_units_section.set_visible(False)
 
     def _render_jobs(self, jobs: list[PrintJob]) -> None:
         for row in self._job_rows:
@@ -456,7 +568,10 @@ class DashboardPage(Gtk.ScrolledWindow):
                 sub += f" • {job.size_kb} {tr('unit.kb')}"
             if job.created_at:
                 sub += f" • {job.created_at}"
-            row = Adw.ActionRow(title=job.title, subtitle=sub)
+            row = Adw.ActionRow()
+            row.set_use_markup(False)
+            row.set_title(job.title)
+            row.set_subtitle(sub)
             row.add_prefix(Gtk.Image.new_from_icon_name("document-print-symbolic"))
             if job.state in (3, 4, 5, 6):
                 cancel_btn = Gtk.Button(icon_name="process-stop-symbolic", tooltip_text=tr("dashboard.cancel_job_tooltip"))
@@ -506,7 +621,7 @@ class DashboardPage(Gtk.ScrolledWindow):
         printer_name = self._get_printer_name()
         ip = self._get_printer_ip()
         if not printer_name:
-            self._on_toast(tr("dashboard.toast_no_cups"))
+            self._on_error(tr("dashboard.toast_no_cups"))
             return
 
         color_ok = self._capabilities.color_supported
@@ -517,7 +632,7 @@ class DashboardPage(Gtk.ScrolledWindow):
                 GLib.idle_add(self._on_toast, tr("dashboard.toast_test_sent", job_id=job_id))
                 GLib.idle_add(self._on_refresh)
             except Exception as exc:
-                GLib.idle_add(self._on_toast, tr("dashboard.toast_print_error", error=exc))
+                GLib.idle_add(self._on_error, tr("dashboard.toast_print_error", error=exc))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -538,7 +653,7 @@ class DashboardPage(Gtk.ScrolledWindow):
                 GLib.idle_add(self._on_toast, msg)
                 GLib.idle_add(self._on_refresh)
             except Exception as exc:
-                GLib.idle_add(self._on_toast, tr("dashboard.toast_cups_denied", error=exc))
+                GLib.idle_add(self._on_error, tr("dashboard.toast_cups_denied", error=exc))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -549,6 +664,6 @@ class DashboardPage(Gtk.ScrolledWindow):
                 GLib.idle_add(self._on_toast, tr("dashboard.toast_job_cancelled", job_id=job_id))
                 GLib.idle_add(self._refresh_jobs_only)
             except Exception as exc:
-                GLib.idle_add(self._on_toast, tr("dashboard.toast_job_cancel_error", job_id=job_id, error=exc))
+                GLib.idle_add(self._on_error, tr("dashboard.toast_job_cancel_error", job_id=job_id, error=exc))
 
         threading.Thread(target=worker, daemon=True).start()

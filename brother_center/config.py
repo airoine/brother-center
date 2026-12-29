@@ -47,6 +47,7 @@ DEFAULT_SCAN_PROFILES: list[dict[str, Any]] = [
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "language": "auto",          # "auto" = system locale, or "en", "fr", "es", "de"
+    "color_scheme": "system",    # "system", "light", or "dark"
     "printer_name": "",          # Empty = auto-detect (Brother first)
     "printer_ip": "",            # Empty = network auto-detect
     "scanner_device": "",        # Empty = auto-detect (airscan first)

@@ -6,15 +6,17 @@ An all-in-one **GTK 4 / Libadwaita** desktop utility for managing **Brother** ne
 
 > Full commands, screenshots, and troubleshooting guides are available in the **[Project Wiki](https://github.com/airoine/brother-center/wiki)**.
 
-![Brother Center Dashboard](docs/screenshots/dashboard.png)
+![Brother Center Dashboard](https://raw.githubusercontent.com/airoine/brother-center/main/docs/screenshots/dashboard.png)
+
+![Brother Center Dashboard — Dark Mode](https://raw.githubusercontent.com/airoine/brother-center/main/docs/screenshots/dashboard-dark.png)
 
 ## Features
 
-* **Real-time Dashboard**: live printer status (LCD message, Ready / Sleep / Printing state, uptime), real printer icon when served over IPP, color-coded toner/ink supply bars, CUPS print queue (cancel jobs, pause/resume), CMYK/monochrome test page generator, desktop alerts (low supply, paper jam/empty), and one-click access to the printer's embedded Web Interface.
-* **Vendor-Independent Counters & Maintenance (SNMP RFC 3805)**: automatically displays total printed pages, serial number, loaded paper trays, and extended maintenance units (drums, belt unit, fuser, waste toner box) using standard Printer-MIB OIDs — silently hidden if SNMP is unavailable or on USB-only printers.
-* **Full-Featured Printing**: multi-file picker, drag-and-drop, and Ubuntu Files **"Open With Brother Center"** (`brother-center file.pdf`), copies, page ranges, color / grayscale, duplex (long/short edge), pages per sheet (**N-up**: 1 / 2 / 4), dynamic paper tray selection (shown only when >1 tray is supported), paper size & media type, scaling, and orientation — automatically adapted to your printer's capabilities.
-* **Scanning & Direct Photocopy**: works with **AirScan / eSCL** (driverless) and official Brother drivers (**brscan3 / brscan4 / brscan5**, network & USB), Flatbed and **ADF multi-page batch scanning**, **saved quick scan profiles**, built-in preview, **page reordering**, **interactive crop**, ±90° rotation, **multi-page PDF / PNG / JPEG export**, optional **searchable OCR PDF** (when `ocrmypdf` or `tesseract` is installed), and **Photocopy dialog** (copies, duplex, and **2-on-1 ID Card layout**).
-* **Settings & Diagnostics**: automatic network discovery or fixed IP override, interface language selector, desktop notifications toggle, auto-refresh interval, default scan folder, and system tool diagnostics.
+* **Compact 2-Column Control Center Dashboard**: live printer status (LCD message, Ready / Sleep / Printing state, uptime) with a persistent status indicator in the header bar, one-click **Print / Scan** shortcuts, color-coded toner/ink supply bars, CUPS print queue (cancel jobs, pause/resume), CMYK/monochrome test page generator, desktop alerts (low supply, paper jam/empty), and one-click access to the printer's embedded Web Interface.
+* **Vendor-Independent Counters & Maintenance (SNMP RFC 3805)**: automatically displays total printed pages, serial number, loaded paper trays, and extended maintenance units (drums, belt unit, fuser, waste toner box) in a compact 2-column grid using standard Printer-MIB OIDs — silently hidden if SNMP is unavailable or on USB-only printers.
+* **Ergonomic 2-Column Printing**: dedicated drag-and-drop dropzone, image thumbnails in the file queue, Ubuntu Files **"Open With Brother Center"** (`brother-center file.pdf`), 1-click segmented toggles for Color/B&W and Two-sided printing, collapsible **Advanced Options** (paper type, dynamic tray selection, **N-up** 1/2/4, scaling, orientation), and a **pinned Print footer** always visible without scrolling.
+* **Reliable Scanning & Direct Photocopy**: prefers **stable direct AirScan / eSCL TCP URIs** (immune to ephemeral `e0`/`w1` index shifts, mDNS timeouts, and UFW/firewall WS-Discovery blocks) with automatic stale-device recovery, plus full support for official Brother drivers (**brscan3 / brscan4 / brscan5**, network & USB). Includes 1-click segmented controls (Flatbed/ADF, Color/Gray/B&W, 100–600 DPI), saved quick profiles, collapsible Adjustments & OCR, interactive **preview zoom**, a **multi-page thumbnail strip** with page reordering, interactive **crop**, ±90° rotation, **multi-page PDF / PNG / JPEG export**, optional **searchable OCR PDF** (`ocrmypdf` / `tesseract`), **Photocopy dialog** (copies, duplex, **2-on-1 ID Card layout**), pinned **Scan** and **Export** footers, and a non-blocking top error banner.
+* **Settings, Themes & Diagnostics**: 2-column layout with automatic discovery or fixed IP override, **Appearance selector (`Auto` / `Light` / `Dark`)** with instant switching, interface language selector, desktop notifications toggle, auto-refresh interval, default scan folder, and live system tool diagnostics.
 
 ## Compatibility
 

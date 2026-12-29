@@ -19,20 +19,24 @@ from brother_center.ui.window import MainWindow
 
 APP_CSS = b"""
 .hero-card {
-    padding: 18px 20px;
+    padding: 14px 18px;
+}
+
+.panel-card {
+    padding: 14px 16px;
 }
 
 .toners-panel {
-    padding: 16px 20px;
+    padding: 12px 16px;
 }
 
 .toner-card {
-    padding: 4px 0;
+    padding: 2px 0;
 }
 
 .toner-dot {
     border-radius: 999px;
-    border: 1px solid alpha(currentColor, 0.25);
+    border: 1.5px solid alpha(currentColor, 0.32);
 }
 
 .toner-dot.toner-bk { background-color: #242424; }
@@ -41,67 +45,163 @@ APP_CSS = b"""
 .toner-dot.toner-y  { background-color: #F2C200; }
 
 progressbar.toner-bar trough {
-    min-height: 14px;
-    border-radius: 7px;
+    min-height: 10px;
+    border-radius: 5px;
 }
 
 progressbar.toner-bar progress {
-    min-height: 14px;
-    border-radius: 7px;
+    min-height: 10px;
+    border-radius: 5px;
 }
 
-progressbar.toner-bk progress { background-color: #303030; }
+progressbar.toner-bk progress { background-color: alpha(@window_fg_color, 0.78); }
 progressbar.toner-c  progress { background-color: #00AEEF; }
 progressbar.toner-m  progress { background-color: #EC008C; }
 progressbar.toner-y  progress { background-color: #F0BE00; }
 
 progressbar.maint-bar trough {
-    min-height: 8px;
+    min-height: 7px;
     border-radius: 4px;
 }
 
 progressbar.maint-bar progress {
-    min-height: 8px;
+    min-height: 7px;
     border-radius: 4px;
+    background-color: #2EC27E;
+}
+
+progressbar.maint-bar.maint-low progress {
+    background-color: #F57900;
 }
 
 .status-pill {
-    padding: 4px 12px;
+    padding: 3px 11px;
     border-radius: 999px;
     font-weight: 700;
-    font-size: 0.9em;
+    font-size: 0.86em;
 }
 
+.header-status-btn {
+    padding: 3px 10px;
+    border-radius: 999px;
+    min-height: 26px;
+}
+
+.status-dot {
+    min-width: 8px;
+    min-height: 8px;
+    border-radius: 999px;
+}
+
+.dot-ok      { background-color: #2EC27E; }
+.dot-sleep   { background-color: #3584E4; }
+.dot-warning { background-color: #F57900; }
+.dot-error   { background-color: #E01B24; }
+.dot-neutral { background-color: alpha(currentColor, 0.35); }
+
 .pill-ok {
-    background-color: alpha(#2EC27E, 0.18);
-    color: #1A8F58;
+    background-color: alpha(@success_color, 0.18);
+    color: @success_color;
 }
 
 .pill-sleep {
-    background-color: alpha(#3584E4, 0.16);
-    color: #1C71D8;
+    background-color: alpha(#3584E4, 0.20);
+    color: #62A0EA;
 }
 
 .pill-warning {
-    background-color: alpha(#F57900, 0.18);
-    color: #C64600;
+    background-color: alpha(@warning_color, 0.20);
+    color: @warning_color;
 }
 
 .pill-error {
-    background-color: alpha(#E01B24, 0.18);
-    color: #C01C28;
+    background-color: alpha(@error_color, 0.20);
+    color: @error_color;
 }
 
 .pill-neutral {
     background-color: alpha(currentColor, 0.10);
 }
 
+.kpi-tile {
+    padding: 12px 14px;
+}
+
+.kpi-value {
+    font-size: 1.45em;
+    font-weight: 800;
+}
+
+.action-footer {
+    padding: 10px 16px;
+    background-color: alpha(currentColor, 0.03);
+}
+
+.sidebar-footer {
+    padding: 10px 14px 12px 14px;
+    background-color: alpha(currentColor, 0.03);
+}
+
+.dropzone-card {
+    border: 2px dashed alpha(currentColor, 0.20);
+    border-radius: 12px;
+    background-color: alpha(currentColor, 0.025);
+    padding: 28px 20px;
+}
+
+.dropzone-card:drop(active) {
+    border-color: @accent_bg_color;
+    background-color: alpha(@accent_bg_color, 0.10);
+}
+
 .preview-frame {
     background-color: alpha(currentColor, 0.04);
     border-radius: 10px;
-    padding: 12px;
+}
+
+.thumb-strip {
+    padding: 6px 8px;
+    background-color: alpha(currentColor, 0.035);
+    border-radius: 10px;
+}
+
+button.thumb-btn {
+    padding: 4px;
+    border-radius: 8px;
+    border: 2px solid transparent;
+    background-color: alpha(currentColor, 0.03);
+}
+
+button.thumb-btn.thumb-active {
+    border-color: @accent_bg_color;
+    background-color: alpha(@accent_bg_color, 0.14);
+}
+
+.segmented-group button {
+    padding-left: 10px;
+    padding-right: 10px;
+    min-height: 30px;
+    font-size: 0.9em;
+}
+
+.compact-pill-summary {
+    padding: 4px 10px;
+    border-radius: 8px;
+    background-color: alpha(currentColor, 0.06);
+    font-size: 0.88em;
 }
 """
+
+
+def apply_color_scheme(scheme: str) -> None:
+    """Apply Libadwaita color scheme ('system', 'light', or 'dark') immediately."""
+    sm = Adw.StyleManager.get_default()
+    mapping = {
+        "system": Adw.ColorScheme.DEFAULT,
+        "light": Adw.ColorScheme.FORCE_LIGHT,
+        "dark": Adw.ColorScheme.FORCE_DARK,
+    }
+    sm.set_color_scheme(mapping.get((scheme or "system").lower(), Adw.ColorScheme.DEFAULT))
 
 
 class BrotherCenterApp(Adw.Application):
@@ -112,6 +212,7 @@ class BrotherCenterApp(Adw.Application):
         Adw.Application.do_startup(self)
         cfg = load_config()
         init_language(str(cfg.get("language", "auto")))
+        apply_color_scheme(str(cfg.get("color_scheme", "system")))
         GLib.set_prgname(APP_ID)
         GLib.set_application_name(APP_NAME)
         Gtk.Window.set_default_icon_name(APP_ID)

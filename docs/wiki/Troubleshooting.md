@@ -39,15 +39,19 @@ ipptool -tv ipp://192.0.2.46/ipp/print get-printer-attributes.test | grep -E "ma
 ## 3. Scanner Not Found
 
 ### Option A: Driverless AirScan / eSCL (recommended)
-Verify that `sane-airscan` detects your scanner on the local network:
+Since **v1.4.0**, Brother Center automatically builds **direct TCP eSCL URIs** (`airscan:escl:<Name>:http://<PRINTER_IP>:80/eSCL/`) using `airscan-discover` and direct `/eSCL/ScannerCapabilities` probing. This avoids ephemeral `airscan:e0:` / `airscan:w1:` index mismatches (`open of device airscan:w1:... failed: Invalid argument`) that commonly occur when mDNS times out or when a firewall (`ufw` / `firewalld`) blocks WS-Discovery UDP port `3702` replies.
+
+Verify that `sane-airscan` detects your scanner or responds directly on TCP:
 
 ```bash
 airscan-discover
 scanimage -L
+curl -s http://192.0.2.46:80/eSCL/ScannerCapabilities | head -n 15
 ```
 
-* Make sure **AirPrint / eSCL** (or **WSD**) is enabled in your printer's Web Interface (`http://<PRINTER_IP>`).
-* On **Fedora**, check that your firewall zone allows mDNS (`5353/udp`) so local discovery works:
+* Make sure **AirPrint / eSCL** is enabled in your printer's Web Interface (`http://<PRINTER_IP>`).
+* If mDNS is blocked on your network, enter your printer's IP in **Settings → Fixed IP address** — Brother Center will still discover the eSCL scanner over direct TCP.
+* On **Fedora**, check that your firewall zone allows mDNS (`5353/udp`) if you rely on zero-config discovery:
   ```bash
   sudo firewall-cmd --list-services
   sudo firewall-cmd --add-service=mdns --permanent && sudo firewall-cmd --reload

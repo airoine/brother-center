@@ -1,16 +1,17 @@
-"""Print tab: file picker / drag-and-drop and dynamic Brother printing options."""
+"""Print tab: 2-column workspace (dropzone & queue left, compact settings right) with fixed bottom action bar."""
 
 from __future__ import annotations
 
 import threading
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Optional
 
 import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango
 
 from brother_center.i18n import tr
 from brother_center.printer import PrintOptions, PrinterCapabilities, print_file
@@ -25,6 +26,8 @@ MEDIA_KEYS = [
     ("print.media_c5", "iso_c5_162x229mm"),
 ]
 
+MEDIA_SHORT = ["A4", "A5", "A6", "Letter", "DL", "C5"]
+
 MEDIA_TYPE_KEYS = [
     ("print.type_plain", "Stationery"),
     ("print.type_light", "StationeryLightweight"),
@@ -36,14 +39,14 @@ MEDIA_TYPE_KEYS = [
 ]
 
 SIDES_KEYS = [
-    ("print.sides_one", "one-sided"),
-    ("print.sides_long", "two-sided-long-edge"),
-    ("print.sides_short", "two-sided-short-edge"),
+    ("print.sides_short_one", "one-sided", "print.sides_one"),
+    ("print.sides_short_long", "two-sided-long-edge", "print.sides_long"),
+    ("print.sides_short_short", "two-sided-short-edge", "print.sides_short"),
 ]
 
 COLOR_KEYS = [
-    ("print.color_color", "color"),
-    ("print.color_mono", "monochrome"),
+    ("print.color_short_color", "color", "print.color_color"),
+    ("print.color_short_mono", "monochrome", "print.color_mono"),
 ]
 
 SCALING_KEYS = [
@@ -70,104 +73,276 @@ TRAY_LABELS = {
     "manual": "print.tray_manual",
 }
 
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
 
-class PrintPage(Gtk.ScrolledWindow):
-    """Complete file printing interface."""
+
+class _SegmentedButtons(Gtk.Box):
+    """Linked toggle buttons for fast 1-click option switching inside an Adw.ActionRow."""
+
+    def __init__(
+        self,
+        items: list[tuple[str, str]],
+        on_changed: Optional[Callable[[int], None]] = None,
+    ) -> None:
+        super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        self.add_css_class("linked")
+        self.add_css_class("segmented-group")
+        self.set_valign(Gtk.Align.CENTER)
+
+        self._buttons: list[Gtk.ToggleButton] = []
+        self._on_changed = on_changed
+        self._updating = False
+
+        first: Optional[Gtk.ToggleButton] = None
+        for idx, (label, tooltip) in enumerate(items):
+            btn = Gtk.ToggleButton(label=label)
+            if tooltip:
+                btn.set_tooltip_text(tooltip)
+            if first is None:
+                first = btn
+                btn.set_active(True)
+            else:
+                btn.set_group(first)
+            btn.connect("toggled", self._handle_toggled, idx)
+            self._buttons.append(btn)
+            self.append(btn)
+
+    def _handle_toggled(self, btn: Gtk.ToggleButton, idx: int) -> None:
+        if self._updating or not btn.get_active():
+            return
+        if self._on_changed:
+            self._on_changed(idx)
+
+    def get_selected(self) -> int:
+        for idx, btn in enumerate(self._buttons):
+            if btn.get_active():
+                return idx
+        return 0
+
+    def set_selected(self, idx: int) -> None:
+        if not (0 <= idx < len(self._buttons)):
+            return
+        self._updating = True
+        try:
+            self._buttons[idx].set_active(True)
+        finally:
+            self._updating = False
+
+
+class PrintPage(Gtk.Box):
+    """2-column file printing workspace with fixed bottom Print footer."""
 
     def __init__(
         self,
         get_printer_name: Callable[[], str],
         on_toast: Callable[[str], None],
         on_printed: Callable[[], None],
+        on_error: Optional[Callable[[str], None]] = None,
     ) -> None:
-        super().__init__()
-        self.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self._get_printer_name = get_printer_name
         self._on_toast = on_toast
+        self._on_error = on_error or on_toast
         self._on_printed = on_printed
         self._files: list[Path] = []
         self._file_rows: list[Gtk.Widget] = []
         self._tray_values: list[str] = ["auto"]
 
-        clamp = Adw.Clamp(maximum_size=820, tightening_threshold=600)
-        clamp.set_margin_top(20)
-        clamp.set_margin_bottom(28)
-        clamp.set_margin_start(16)
-        clamp.set_margin_end(16)
+        # --- Main 2-column body ---
+        body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        body.set_vexpand(True)
+        body.set_hexpand(True)
 
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=20)
-        clamp.set_child(root)
-        self.set_child(clamp)
+        # === LEFT COLUMN: Dropzone & file queue ===
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        left.set_hexpand(True)
+        left.set_vexpand(True)
+        left.set_margin_top(14)
+        left.set_margin_bottom(14)
+        left.set_margin_start(16)
+        left.set_margin_end(16)
 
-        # --- File list + drag-and-drop ---
         files_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         lbl = Gtk.Label(label=tr("print.docs_title"), xalign=0)
         lbl.add_css_class("title-4")
-        lbl.set_hexpand(True)
 
-        btn_add = Gtk.Button(label=tr("print.btn_add_files"))
-        btn_add.add_css_class("suggested-action")
-        btn_add.connect("clicked", self._on_pick_files)
+        self._count_lbl = Gtk.Label(label="")
+        self._count_lbl.add_css_class("dim-label")
+        self._count_lbl.add_css_class("caption")
+        self._count_lbl.set_hexpand(True)
+        self._count_lbl.set_xalign(0)
+        self._count_lbl.set_margin_start(4)
 
         self._btn_clear = Gtk.Button(label=tr("print.btn_clear"))
         self._btn_clear.set_sensitive(False)
         self._btn_clear.connect("clicked", self._on_clear_files)
 
+        btn_add = Gtk.Button()
+        add_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        add_box.append(Gtk.Image.new_from_icon_name("list-add-symbolic"))
+        add_box.append(Gtk.Label(label=tr("print.btn_add_files")))
+        btn_add.set_child(add_box)
+        btn_add.connect("clicked", self._on_pick_files)
+
         files_header.append(lbl)
+        files_header.append(self._count_lbl)
         files_header.append(self._btn_clear)
         files_header.append(btn_add)
-        root.append(files_header)
+        left.append(files_header)
 
-        self._files_group = Adw.PreferencesGroup(description=tr("print.docs_desc"))
-        root.append(self._files_group)
+        # Stack: empty dropzone vs scrollable file list
+        self._files_stack = Gtk.Stack()
+        self._files_stack.set_vexpand(True)
+        self._files_stack.set_hexpand(True)
 
+        dropzone = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        dropzone.set_valign(Gtk.Align.CENTER)
+        dropzone.set_halign(Gtk.Align.FILL)
+        dropzone.set_vexpand(True)
+        dropzone.add_css_class("dropzone-card")
+
+        dz_inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        dz_inner.set_valign(Gtk.Align.CENTER)
+        dz_inner.set_halign(Gtk.Align.CENTER)
+        dz_inner.set_vexpand(True)
+
+        dz_ico = Gtk.Image.new_from_icon_name("document-open-symbolic")
+        dz_ico.set_pixel_size(48)
+        dz_ico.add_css_class("dim-label")
+
+        dz_title = Gtk.Label(label=tr("print.drop_title"))
+        dz_title.add_css_class("title-3")
+        dz_title.set_wrap(True)
+        dz_title.set_justify(Gtk.Justification.CENTER)
+
+        dz_sub = Gtk.Label(label=tr("print.drop_subtitle"))
+        dz_sub.add_css_class("dim-label")
+        dz_sub.set_wrap(True)
+        dz_sub.set_justify(Gtk.Justification.CENTER)
+
+        dz_btn = Gtk.Button(label=tr("print.btn_add_files"))
+        dz_btn.add_css_class("pill")
+        dz_btn.set_halign(Gtk.Align.CENTER)
+        dz_btn.set_margin_top(6)
+        dz_btn.connect("clicked", self._on_pick_files)
+
+        dz_inner.append(dz_ico)
+        dz_inner.append(dz_title)
+        dz_inner.append(dz_sub)
+        dz_inner.append(dz_btn)
+        dropzone.append(dz_inner)
+        self._files_stack.add_named(dropzone, "empty")
+
+        list_scroll = Gtk.ScrolledWindow()
+        list_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        list_scroll.set_vexpand(True)
+        self._files_group = Adw.PreferencesGroup()
+        list_scroll.set_child(self._files_group)
+        self._files_stack.add_named(list_scroll, "list")
+
+        left.append(self._files_stack)
+
+        # Drag-and-drop works on the entire left pane whether empty or populated
         drop = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
         drop.connect("drop", self._on_drop_files)
-        root.add_controller(drop)
+        left.add_controller(drop)
 
-        # --- Print options ---
-        opts_group = Adw.PreferencesGroup(title=tr("print.options_title"))
+        body.append(left)
+        body.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
+
+        # === RIGHT COLUMN: Essential settings + collapsible Advanced options ===
+        right_scroll = Gtk.ScrolledWindow()
+        right_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        right_scroll.set_size_request(410, -1)
+        right_scroll.set_hexpand(False)
+        right_scroll.set_vexpand(True)
+
+        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        right.set_margin_top(14)
+        right.set_margin_bottom(14)
+        right.set_margin_start(16)
+        right.set_margin_end(16)
+        right_scroll.set_child(right)
+
+        # Essential settings (all visible without scrolling)
+        ess_group = Adw.PreferencesGroup(title=tr("print.essentials_title"))
 
         self._spin_copies = Adw.SpinRow.new_with_range(1, 99, 1)
         self._spin_copies.set_title(tr("print.copies"))
         self._spin_copies.set_value(1)
-        opts_group.add(self._spin_copies)
+        self._spin_copies.connect("notify::value", lambda *_: self._update_summary())
+        ess_group.add(self._spin_copies)
 
         self._entry_pages = Adw.EntryRow(title=tr("print.page_ranges"))
-        opts_group.add(self._entry_pages)
+        ess_group.add(self._entry_pages)
 
-        self._combo_color = self._make_combo(tr("print.color_mode"), COLOR_KEYS)
-        opts_group.add(self._combo_color)
+        self._row_color = Adw.ActionRow(title=tr("print.color_mode"))
+        self._seg_color = _SegmentedButtons(
+            [(tr(short_k), tr(tip_k)) for short_k, _val, tip_k in COLOR_KEYS],
+            on_changed=lambda _i: self._update_summary(),
+        )
+        self._row_color.add_suffix(self._seg_color)
+        ess_group.add(self._row_color)
 
-        self._combo_sides = self._make_combo(tr("print.sides"), SIDES_KEYS)
-        opts_group.add(self._combo_sides)
+        self._row_sides = Adw.ActionRow(title=tr("print.sides"))
+        self._seg_sides = _SegmentedButtons(
+            [(tr(short_k), tr(tip_k)) for short_k, _val, tip_k in SIDES_KEYS],
+            on_changed=lambda _i: self._update_summary(),
+        )
+        self._row_sides.add_suffix(self._seg_sides)
+        ess_group.add(self._row_sides)
 
         self._combo_media = self._make_combo(tr("print.media"), MEDIA_KEYS)
-        opts_group.add(self._combo_media)
+        self._combo_media.connect("notify::selected", lambda *_: self._update_summary())
+        ess_group.add(self._combo_media)
+
+        right.append(ess_group)
+
+        # Advanced options (collapsed by default with live summary subtitle)
+        adv_group = Adw.PreferencesGroup()
+        self._adv_expander = Adw.ExpanderRow()
+        self._adv_expander.set_use_markup(False)
+        self._adv_expander.set_title(tr("print.advanced_title"))
+        self._adv_expander.set_expanded(False)
 
         self._combo_media_type = self._make_combo(tr("print.media_type"), MEDIA_TYPE_KEYS)
-        opts_group.add(self._combo_media_type)
+        self._combo_media_type.connect("notify::selected", lambda *_: self._update_summary())
+        self._adv_expander.add_row(self._combo_media_type)
 
-        # Paper tray selector — shown dynamically only if the printer reports >1 tray
         self._combo_tray = Adw.ComboRow(title=tr("print.media_source"))
         self._combo_tray.set_model(Gtk.StringList.new([tr("print.tray_auto")]))
         self._combo_tray.set_visible(False)
-        opts_group.add(self._combo_tray)
+        self._combo_tray.connect("notify::selected", lambda *_: self._update_summary())
+        self._adv_expander.add_row(self._combo_tray)
 
         self._combo_nup = self._make_combo(tr("print.number_up"), NUP_KEYS)
-        opts_group.add(self._combo_nup)
+        self._combo_nup.connect("notify::selected", lambda *_: self._update_summary())
+        self._adv_expander.add_row(self._combo_nup)
 
         self._combo_scaling = self._make_combo(tr("print.scaling"), SCALING_KEYS)
-        opts_group.add(self._combo_scaling)
+        self._combo_scaling.connect("notify::selected", lambda *_: self._update_summary())
+        self._adv_expander.add_row(self._combo_scaling)
 
         self._combo_orientation = self._make_combo(tr("print.orientation"), ORIENTATION_KEYS)
-        opts_group.add(self._combo_orientation)
+        self._combo_orientation.connect("notify::selected", lambda *_: self._update_summary())
+        self._adv_expander.add_row(self._combo_orientation)
 
-        root.append(opts_group)
+        adv_group.add(self._adv_expander)
+        right.append(adv_group)
 
-        # --- Main Print button ---
+        body.append(right_scroll)
+        self.append(body)
+
+        # --- Fixed bottom action bar (always visible, never scrolled off-screen) ---
+        self.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        footer.set_halign(Gtk.Align.END)
+        footer.add_css_class("action-footer")
+
+        self._footer_summary_lbl = Gtk.Label(label="", xalign=0)
+        self._footer_summary_lbl.add_css_class("dim-label")
+        self._footer_summary_lbl.set_hexpand(True)
+        self._footer_summary_lbl.set_ellipsize(Pango.EllipsizeMode.END)
 
         self._spinner = Gtk.Spinner()
         self._spinner.set_visible(False)
@@ -179,38 +354,39 @@ class PrintPage(Gtk.ScrolledWindow):
         btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         btn_box.set_margin_start(14)
         btn_box.set_margin_end(14)
-        btn_box.set_margin_top(6)
-        btn_box.set_margin_bottom(6)
+        btn_box.set_margin_top(4)
+        btn_box.set_margin_bottom(4)
         btn_box.append(Gtk.Image.new_from_icon_name("document-print-symbolic"))
         btn_box.append(Gtk.Label(label=tr("print.btn_print")))
         self._btn_print.set_child(btn_box)
         self._btn_print.connect("clicked", self._on_launch_print)
 
+        footer.append(self._footer_summary_lbl)
         footer.append(self._spinner)
         footer.append(self._btn_print)
-        root.append(footer)
+        self.append(footer)
 
         self._rebuild_file_list()
+        self._update_summary()
 
     def set_capabilities(self, caps: PrinterCapabilities) -> None:
         """Adapt print controls to the printer's real capabilities."""
         if not caps.color_supported:
-            self._combo_color.set_selected(1)
-            self._combo_color.set_sensitive(False)
-            self._combo_color.set_subtitle(tr("print.mono_subtitle"))
+            self._seg_color.set_selected(1)
+            self._seg_color.set_sensitive(False)
+            self._row_color.set_subtitle(tr("print.mono_subtitle"))
         else:
-            self._combo_color.set_sensitive(True)
-            self._combo_color.set_subtitle("")
+            self._seg_color.set_sensitive(True)
+            self._row_color.set_subtitle("")
 
         if not caps.duplex_supported:
-            self._combo_sides.set_selected(0)
-            self._combo_sides.set_sensitive(False)
-            self._combo_sides.set_subtitle(tr("print.no_duplex_subtitle"))
+            self._seg_sides.set_selected(0)
+            self._seg_sides.set_sensitive(False)
+            self._row_sides.set_subtitle(tr("print.no_duplex_subtitle"))
         else:
-            self._combo_sides.set_sensitive(True)
-            self._combo_sides.set_subtitle("")
+            self._seg_sides.set_sensitive(True)
+            self._row_sides.set_subtitle("")
 
-        # Dynamic paper tray selector (hidden if printer only has 1 tray or reports none)
         sources = [s for s in caps.media_sources_supported if s]
         non_auto = [s for s in sources if s.lower() != "auto"]
         if len(non_auto) >= 2:
@@ -224,13 +400,41 @@ class PrintPage(Gtk.ScrolledWindow):
             self._tray_values = ["auto"]
             self._combo_tray.set_visible(False)
 
+        self._update_summary()
+
+    def refresh_printer_label(self) -> None:
+        self._update_summary()
+
     @staticmethod
-    def _make_combo(title: str, choices: list[tuple[str, str]]) -> Adw.ComboRow:
+    def _make_combo(title: str, choices: list[tuple[str, object]]) -> Adw.ComboRow:
         row = Adw.ComboRow(title=title)
         model = Gtk.StringList.new([tr(k) for k, _ in choices])
         row.set_model(model)
         row.set_selected(0)
         return row
+
+    def _update_summary(self) -> None:
+        # Advanced expander subtitle
+        mtype_label = tr(MEDIA_TYPE_KEYS[self._combo_media_type.get_selected()][0])
+        nup_label = tr(NUP_KEYS[self._combo_nup.get_selected()][0])
+        orient_label = tr(ORIENTATION_KEYS[self._combo_orientation.get_selected()][0])
+        self._adv_expander.set_subtitle(f"{mtype_label} • {nup_label} • {orient_label}")
+
+        # Fixed footer summary
+        parts: list[str] = []
+        pname = self._get_printer_name()
+        if pname:
+            parts.append(tr("print.footer_printer", printer=pname))
+        if self._files:
+            parts.append(tr("print.files_count", count=len(self._files)))
+        copies = int(self._spin_copies.get_value())
+        parts.append(tr("print.summary_copies", count=copies))
+        parts.append(tr(COLOR_KEYS[self._seg_color.get_selected()][0]))
+        parts.append(tr(SIDES_KEYS[self._seg_sides.get_selected()][0]))
+        m_idx = self._combo_media.get_selected()
+        if 0 <= m_idx < len(MEDIA_SHORT):
+            parts.append(MEDIA_SHORT[m_idx])
+        self._footer_summary_lbl.set_text(" • ".join(parts))
 
     def add_files(self, paths: list[Path]) -> None:
         added = 0
@@ -241,24 +445,41 @@ class PrintPage(Gtk.ScrolledWindow):
         if added:
             self._rebuild_file_list()
 
+    def _make_file_prefix(self, path: Path) -> Gtk.Widget:
+        if path.suffix.lower() in IMAGE_EXTS:
+            try:
+                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), 36, 36, True)
+                pic = Gtk.Picture.new_for_pixbuf(pb)
+                pic.set_size_request(36, 36)
+                pic.set_can_shrink(True)
+                pic.set_content_fit(Gtk.ContentFit.CONTAIN)
+                return pic
+            except Exception:
+                pass
+        icon_name = "application-pdf-symbolic" if path.suffix.lower() == ".pdf" else "x-office-document-symbolic"
+        img = Gtk.Image.new_from_icon_name(icon_name)
+        img.set_pixel_size(24)
+        return img
+
     def _rebuild_file_list(self) -> None:
         for row in self._file_rows:
             self._files_group.remove(row)
         self._file_rows.clear()
 
-        if not self._files:
-            empty = Adw.ActionRow(
-                title=tr("print.no_file_title"),
-                subtitle=tr("print.no_file_subtitle"),
-            )
-            empty.add_prefix(Gtk.Image.new_from_icon_name("document-open-symbolic"))
-            self._files_group.add(empty)
-            self._file_rows.append(empty)
+        has_files = bool(self._files)
+        if not has_files:
+            self._files_stack.set_visible_child_name("empty")
+            self._count_lbl.set_text("")
         else:
+            self._files_stack.set_visible_child_name("list")
+            self._count_lbl.set_text(tr("print.files_count", count=len(self._files)))
             for p in self._files:
                 size_kb = max(1, p.stat().st_size // 1024)
-                row = Adw.ActionRow(title=p.name, subtitle=f"{p.parent} • {size_kb} {tr('unit.kb')}")
-                row.add_prefix(Gtk.Image.new_from_icon_name("x-office-document-symbolic"))
+                row = Adw.ActionRow()
+                row.set_use_markup(False)
+                row.set_title(p.name)
+                row.set_subtitle(f"{p.parent} • {size_kb} {tr('unit.kb')}")
+                row.add_prefix(self._make_file_prefix(p))
                 rm_btn = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text=tr("print.remove_file_tooltip"))
                 rm_btn.set_valign(Gtk.Align.CENTER)
                 rm_btn.add_css_class("flat")
@@ -267,9 +488,9 @@ class PrintPage(Gtk.ScrolledWindow):
                 self._files_group.add(row)
                 self._file_rows.append(row)
 
-        has_files = bool(self._files)
         self._btn_clear.set_sensitive(has_files)
         self._btn_print.set_sensitive(has_files)
+        self._update_summary()
 
     def _on_remove_file(self, _btn: Gtk.Button, path: Path) -> None:
         if path in self._files:
@@ -323,8 +544,8 @@ class PrintPage(Gtk.ScrolledWindow):
         return PrintOptions(
             copies=int(self._spin_copies.get_value()),
             page_ranges=self._entry_pages.get_text().strip(),
-            color_mode=COLOR_KEYS[self._combo_color.get_selected()][1],
-            sides=SIDES_KEYS[self._combo_sides.get_selected()][1],
+            color_mode=COLOR_KEYS[self._seg_color.get_selected()][1],
+            sides=SIDES_KEYS[self._seg_sides.get_selected()][1],
             media=MEDIA_KEYS[self._combo_media.get_selected()][1],
             media_type=MEDIA_TYPE_KEYS[self._combo_media_type.get_selected()][1],
             media_source=tray_val,
@@ -336,7 +557,7 @@ class PrintPage(Gtk.ScrolledWindow):
     def _on_launch_print(self, _btn: Gtk.Button) -> None:
         printer_name = self._get_printer_name()
         if not printer_name:
-            self._on_toast(tr("print.toast_no_printer"))
+            self._on_error(tr("print.toast_no_printer"))
             return
         if not self._files:
             return
@@ -372,7 +593,7 @@ class PrintPage(Gtk.ScrolledWindow):
                     )
                     self._on_printed()
                 elif errors:
-                    self._on_toast(tr("print.toast_error", error=" ; ".join(errors)))
+                    self._on_error(tr("print.toast_error", error=" ; ".join(errors)))
 
             GLib.idle_add(done)
 

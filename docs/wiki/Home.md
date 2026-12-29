@@ -10,16 +10,18 @@ It uses standard Linux & network protocols (**CUPS**, **IPP Everywhere**, **SNMP
 
 *(All screenshots below use synthetic demo data — RFC 5737 documentation IP `192.0.2.46` and placeholder serial number.)*
 
-### Dashboard — Supply Levels & SNMP Maintenance
+### Dashboard — 2-Column Control Center (Light & Dark Mode)
 ![Dashboard](https://raw.githubusercontent.com/airoine/brother-center/main/docs/screenshots/dashboard.png)
 
-### Print — Drag & Drop, Dynamic Trays & N-up
+![Dashboard Dark Mode](https://raw.githubusercontent.com/airoine/brother-center/main/docs/screenshots/dashboard-dark.png)
+
+### Print — Dropzone, Segmented Controls & Pinned Footer
 ![Print](https://raw.githubusercontent.com/airoine/brother-center/main/docs/screenshots/print.png)
 
-### Scan — Profiles, Multi-page Preview, Crop, OCR & Photocopy
+### Scan — Direct AirScan/eSCL, Zoom, Multi-page Thumbnails & Photocopy
 ![Scan](https://raw.githubusercontent.com/airoine/brother-center/main/docs/screenshots/scan.png)
 
-### Settings & System Diagnostics
+### Settings, Appearance (Auto / Light / Dark) & System Diagnostics
 ![Settings](https://raw.githubusercontent.com/airoine/brother-center/main/docs/screenshots/settings.png)
 
 ---

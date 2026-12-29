@@ -1,4 +1,4 @@
-%{!?pkg_version:%define pkg_version 1.3.1}
+%{!?pkg_version:%define pkg_version 1.4.0}
 %{!?app_id:%define app_id io.github.airoine.BrotherCenter}
 
 Name:           brother-center
@@ -69,5 +69,10 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/%{app_id}.desktop
 %{_datadir}/icons/hicolor/scalable/apps/%{app_id}.svg
 
 %changelog
+* Tue Dec 29 2026 airoine <airoine@users.noreply.github.com> - 1.4.0-1
+- Redesign all 4 tabs into a compact 2-column control center with fixed bottom Scan/Print/Export/Save footers
+- Add segmented 1-click controls, collapsible advanced options, preview zoom, multi-page thumbnail strip, header status badge, top error banner, and Appearance selector (Auto / Light / Dark)
+- Prefer stable direct AirScan/eSCL URIs over ephemeral e0/w1 indices with automatic stale-device recovery
+
 * Mon Dec 21 2026 airoine <airoine@users.noreply.github.com> - 1.3.1-1
 - Add native Fedora / GNOME RPM packaging and multi-distro font lookup

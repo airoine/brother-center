@@ -1,4 +1,4 @@
-"""Scan tab: profiles, Flatbed/ADF multi-page scanning, crop, reorder, OCR PDF export, and photocopy."""
+"""Scan tab: compact 2-column workspace with fixed Scan/Export bars, segmented controls, zoom, and thumbnails."""
 
 from __future__ import annotations
 
@@ -13,9 +13,14 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("GdkPixbuf", "2.0")
-from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk
+from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango
 
-from brother_center.discovery import DiscoveredScanner
+from brother_center.discovery import (
+    DiscoveredScanner,
+    extract_scanner_model,
+    list_scanners,
+    pick_fallback_scanner,
+)
 from brother_center.i18n import get_language, tr
 from brother_center.printer import PrintOptions, PrinterCapabilities, print_file
 from brother_center.scanner import (
@@ -30,27 +35,30 @@ from brother_center.scanner import (
     ocr_backend_available,
     rotate_page_image,
 )
+from brother_center.ui.print_page import _SegmentedButtons
 
 
 SOURCE_KEYS = [
-    ("scan.source_flatbed", "flatbed"),
-    ("scan.source_adf", "adf"),
+    ("scan.source_short_flatbed", "flatbed", "scan.source_flatbed"),
+    ("scan.source_short_adf", "adf", "scan.source_adf"),
 ]
 
 MODE_KEYS = [
-    ("scan.mode_color", "color"),
-    ("scan.mode_gray", "gray"),
-    ("scan.mode_bw", "bw"),
+    ("scan.mode_short_color", "color", "scan.mode_color"),
+    ("scan.mode_short_gray", "gray", "scan.mode_gray"),
+    ("scan.mode_short_bw", "bw", "scan.mode_bw"),
 ]
 
 DPI_KEYS = [
-    ("scan.dpi_100", 100),
-    ("scan.dpi_200", 200),
-    ("scan.dpi_300", 300),
-    ("scan.dpi_600", 600),
+    ("100", 100, "scan.dpi_100"),
+    ("200", 200, "scan.dpi_200"),
+    ("300", 300, "scan.dpi_300"),
+    ("600", 600, "scan.dpi_600"),
 ]
 
 FORMAT_VALUES = ["A4", "A5", "Letter", "Complet"]
+
+ZOOM_STEPS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5]
 
 
 class CropDialog(Adw.Window):
@@ -224,13 +232,17 @@ class PhotocopyDialog(Adw.Window):
         copies = int(self._spin_copies.get_value())
         color = "monochrome" if self._combo_color.get_selected() == 1 else "color"
         id_card = bool(self._switch_id_card.get_visible() and self._switch_id_card.get_active())
-        sides = "two-sided-long-edge" if (not id_card and self._switch_duplex.get_visible() and self._switch_duplex.get_active()) else "one-sided"
+        sides = (
+            "two-sided-long-edge"
+            if (not id_card and self._switch_duplex.get_visible() and self._switch_duplex.get_active())
+            else "one-sided"
+        )
         self.close()
         self._on_confirm(copies, color, sides, id_card)
 
 
 class ScanPage(Gtk.Box):
-    """Full scanning workspace with quick profiles, settings sidebar, and multi-page preview."""
+    """2-column scanning workspace with pinned Scan/Export footers, zoom, and multi-page thumbnail strip."""
 
     def __init__(
         self,
@@ -238,14 +250,20 @@ class ScanPage(Gtk.Box):
         get_default_save_dir: Callable[[], str],
         on_rediscover_scanners: Callable[[], None],
         on_toast: Callable[[str], None],
+        get_printer_ip: Optional[Callable[[], Optional[str]]] = None,
+        on_scanners_refreshed: Optional[Callable[[list[DiscoveredScanner], str], None]] = None,
+        on_error: Optional[Callable[[str], None]] = None,
         profiles: Optional[list[dict[str, Any]]] = None,
         on_profiles_changed: Optional[Callable[[list[dict[str, Any]]], None]] = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         self._get_printer_name = get_printer_name
+        self._get_printer_ip = get_printer_ip
         self._get_default_save_dir = get_default_save_dir
         self._on_rediscover_scanners = on_rediscover_scanners
+        self._on_scanners_refreshed = on_scanners_refreshed
         self._on_toast = on_toast
+        self._on_error = on_error or on_toast
         self._on_profiles_changed = on_profiles_changed
         self._profiles: list[dict[str, Any]] = [dict(p) for p in (profiles or [])]
         self._capabilities = PrinterCapabilities()
@@ -256,109 +274,137 @@ class ScanPage(Gtk.Box):
         self._pages: list[ScannedPage] = []
         self._current_index: int = -1
         self._scanning = False
+        self._zoom: float = 0.0  # 0.0 = fit to window
 
-        # --- Left sidebar: scanner + profiles + settings ---
+        # === LEFT COLUMN: compact scrollable controls + FIXED bottom Scan footer ===
+        left_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        left_panel.set_size_request(356, -1)
+        left_panel.set_hexpand(False)
+        left_panel.set_vexpand(True)
+
         sidebar_scroll = Gtk.ScrolledWindow()
         sidebar_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        sidebar_scroll.set_size_request(348, -1)
-        sidebar_scroll.add_css_class("scan-sidebar")
+        sidebar_scroll.set_vexpand(True)
 
-        sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        sidebar.set_margin_top(16)
-        sidebar.set_margin_bottom(16)
+        sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        sidebar.set_margin_top(12)
+        sidebar.set_margin_bottom(12)
         sidebar.set_margin_start(14)
         sidebar.set_margin_end(14)
         sidebar_scroll.set_child(sidebar)
 
+        # Scanner device + inline refresh icon button
         dev_group = Adw.PreferencesGroup(title=tr("scan.section_scanner"))
-        self._combo_scanner = Adw.ComboRow(title=tr("scan.device"))
+        btn_rescan_dev = Gtk.Button(
+            icon_name="view-refresh-symbolic",
+            tooltip_text=tr("scan.btn_rescan_tooltip"),
+        )
+        btn_rescan_dev.add_css_class("flat")
+        btn_rescan_dev.connect("clicked", lambda _b: self._on_rediscover_scanners())
+        dev_group.set_header_suffix(btn_rescan_dev)
+
+        self._combo_scanner = Adw.ComboRow(title=tr("scan.device"), use_subtitle=True)
         self._combo_scanner.set_model(Gtk.StringList.new([tr("scan.searching")]))
+        self._combo_scanner.connect("notify::selected", self._on_scanner_selection_changed)
         dev_group.add(self._combo_scanner)
 
-        btn_rescan_dev = Gtk.Button(label=tr("scan.btn_rescan"))
-        btn_rescan_dev.set_margin_top(6)
-        btn_rescan_dev.connect("clicked", lambda _b: self._on_rediscover_scanners())
-        dev_group.add(btn_rescan_dev)
-        sidebar.append(dev_group)
-
-        # Quick scan profiles
-        prof_group = Adw.PreferencesGroup()
-        self._combo_profile = Adw.ComboRow(title=tr("scan.profiles_label"))
+        # Quick profile right inside the same top card (no duplicate heading, full subtitle width)
+        self._combo_profile = Adw.ComboRow(title=tr("scan.profiles_label"), use_subtitle=True)
         self._combo_profile.connect("notify::selected", self._on_profile_selected)
-        prof_group.add(self._combo_profile)
 
-        prof_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        prof_btns.set_margin_top(6)
-        btn_save_prof = Gtk.Button(label=tr("scan.btn_save_profile"))
-        btn_save_prof.set_hexpand(True)
+        btn_save_prof = Gtk.Button(
+            icon_name="document-save-symbolic",
+            tooltip_text=tr("scan.btn_save_profile_tooltip"),
+        )
+        btn_save_prof.set_valign(Gtk.Align.CENTER)
+        btn_save_prof.add_css_class("flat")
         btn_save_prof.connect("clicked", self._on_save_profile_clicked)
-        self._btn_del_prof = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text=tr("scan.btn_del_profile"))
+
+        self._btn_del_prof = Gtk.Button(
+            icon_name="user-trash-symbolic",
+            tooltip_text=tr("scan.btn_del_profile"),
+        )
+        self._btn_del_prof.set_valign(Gtk.Align.CENTER)
+        self._btn_del_prof.add_css_class("flat")
         self._btn_del_prof.set_sensitive(False)
         self._btn_del_prof.connect("clicked", self._on_delete_profile_clicked)
-        prof_btns.append(btn_save_prof)
-        prof_btns.append(self._btn_del_prof)
-        prof_group.add(prof_btns)
-        sidebar.append(prof_group)
 
+        self._combo_profile.add_suffix(btn_save_prof)
+        self._combo_profile.add_suffix(self._btn_del_prof)
+        dev_group.add(self._combo_profile)
+        sidebar.append(dev_group)
+
+        # Core scan settings (all 1-click segmented toggles, zero truncation!)
         cfg_group = Adw.PreferencesGroup(title=tr("scan.section_settings"))
 
-        self._combo_source = Adw.ComboRow(title=tr("scan.source"))
-        self._combo_source.set_model(Gtk.StringList.new([tr(k) for k, _ in SOURCE_KEYS]))
-        cfg_group.add(self._combo_source)
+        row_source = Adw.ActionRow(title=tr("scan.source"))
+        self._seg_source = _SegmentedButtons(
+            [(tr(short_k), tr(tip_k)) for short_k, _val, tip_k in SOURCE_KEYS]
+        )
+        row_source.add_suffix(self._seg_source)
+        cfg_group.add(row_source)
 
-        self._combo_mode = Adw.ComboRow(title=tr("scan.mode"))
-        self._combo_mode.set_model(Gtk.StringList.new([tr(k) for k, _ in MODE_KEYS]))
-        cfg_group.add(self._combo_mode)
+        row_mode = Adw.ActionRow(title=tr("scan.mode"))
+        self._seg_mode = _SegmentedButtons(
+            [(tr(short_k), tr(tip_k)) for short_k, _val, tip_k in MODE_KEYS]
+        )
+        row_mode.add_suffix(self._seg_mode)
+        cfg_group.add(row_mode)
 
-        self._combo_dpi = Adw.ComboRow(title=tr("scan.dpi"))
-        self._combo_dpi.set_model(Gtk.StringList.new([tr(k) for k, _ in DPI_KEYS]))
-        self._combo_dpi.set_selected(2)
-        cfg_group.add(self._combo_dpi)
+        row_dpi = Adw.ActionRow(title=tr("scan.dpi"))
+        self._seg_dpi = _SegmentedButtons(
+            [(lbl, tr(tip_k)) for lbl, _val, tip_k in DPI_KEYS]
+        )
+        self._seg_dpi.set_selected(2)  # 300 DPI default
+        row_dpi.add_suffix(self._seg_dpi)
+        cfg_group.add(row_dpi)
 
         format_labels = ["A4", "A5", "Letter", tr("scan.format_full")]
         self._combo_format = Adw.ComboRow(title=tr("scan.format"))
         self._combo_format.set_model(Gtk.StringList.new(format_labels))
         cfg_group.add(self._combo_format)
 
+        sidebar.append(cfg_group)
+
+        # Collapsible Adjustments & OCR (keeps main controls clean and scroll-free)
+        adj_group = Adw.PreferencesGroup()
+        self._adj_expander = Adw.ExpanderRow()
+        self._adj_expander.set_use_markup(False)
+        self._adj_expander.set_title(tr("scan.adjustments_title"))
+        self._adj_expander.set_subtitle(tr("scan.adjustments_default"))
+        self._adj_expander.set_expanded(False)
+
         self._spin_brightness = Adw.SpinRow.new_with_range(-50, 50, 5)
         self._spin_brightness.set_title(tr("scan.brightness"))
         self._spin_brightness.set_value(0)
-        cfg_group.add(self._spin_brightness)
+        self._spin_brightness.connect("notify::value", lambda *_: self._update_adjustments_subtitle())
+        self._adj_expander.add_row(self._spin_brightness)
 
         self._spin_contrast = Adw.SpinRow.new_with_range(-50, 50, 5)
         self._spin_contrast.set_title(tr("scan.contrast"))
         self._spin_contrast.set_value(0)
-        cfg_group.add(self._spin_contrast)
+        self._spin_contrast.connect("notify::value", lambda *_: self._update_adjustments_subtitle())
+        self._adj_expander.add_row(self._spin_contrast)
 
-        # Optional OCR toggle — displayed ONLY if ocrmypdf or tesseract is installed
         ocr_tool = ocr_backend_available()
         self._switch_ocr = Adw.SwitchRow(
             title=tr("scan.ocr_switch"),
             subtitle=tr("scan.ocr_subtitle", tool=ocr_tool or ""),
         )
         self._switch_ocr.set_visible(ocr_tool is not None)
-        cfg_group.add(self._switch_ocr)
+        self._switch_ocr.connect("notify::active", lambda *_: self._update_adjustments_subtitle())
+        self._adj_expander.add_row(self._switch_ocr)
 
-        sidebar.append(cfg_group)
+        adj_group.add(self._adj_expander)
+        sidebar.append(adj_group)
 
-        self._btn_scan = Gtk.Button()
-        self._btn_scan.add_css_class("suggested-action")
-        self._btn_scan.add_css_class("pill")
-        scan_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        scan_box.set_halign(Gtk.Align.CENTER)
-        scan_box.set_margin_top(6)
-        scan_box.set_margin_bottom(6)
-        scan_box.append(Gtk.Image.new_from_icon_name("scanner-symbolic"))
-        scan_box.append(Gtk.Label(label=tr("scan.btn_scan")))
-        self._btn_scan.set_child(scan_box)
-        self._btn_scan.connect("clicked", self._on_start_scan)
-        sidebar.append(self._btn_scan)
+        left_panel.append(sidebar_scroll)
 
-        self._btn_cancel = Gtk.Button(label=tr("scan.btn_cancel"))
-        self._btn_cancel.add_css_class("destructive-action")
-        self._btn_cancel.set_visible(False)
-        self._btn_cancel.connect("clicked", self._on_cancel_scan)
-        sidebar.append(self._btn_cancel)
+        # Fixed bottom Scan/Cancel footer (always visible, never scrolled off-screen!)
+        left_panel.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+
+        scan_footer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        scan_footer.add_css_class("sidebar-footer")
 
         self._scan_status_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self._scan_status_box.set_visible(False)
@@ -366,39 +412,77 @@ class ScanPage(Gtk.Box):
         self._scan_status_lbl = Gtk.Label(label=tr("scan.status_flatbed"), xalign=0)
         self._scan_status_lbl.set_wrap(True)
         self._scan_status_lbl.add_css_class("dim-label")
+        self._scan_status_lbl.add_css_class("caption")
         self._scan_status_box.append(self._scan_spinner)
         self._scan_status_box.append(self._scan_status_lbl)
-        sidebar.append(self._scan_status_box)
+        scan_footer.append(self._scan_status_box)
+
+        self._btn_scan = Gtk.Button()
+        self._btn_scan.add_css_class("suggested-action")
+        self._btn_scan.add_css_class("pill")
+        scan_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        scan_box.set_halign(Gtk.Align.CENTER)
+        scan_box.set_margin_top(4)
+        scan_box.set_margin_bottom(4)
+        scan_box.append(Gtk.Image.new_from_icon_name("scanner-symbolic"))
+        scan_box.append(Gtk.Label(label=tr("scan.btn_scan")))
+        self._btn_scan.set_child(scan_box)
+        self._btn_scan.connect("clicked", self._on_start_scan)
+        scan_footer.append(self._btn_scan)
+
+        self._btn_cancel = Gtk.Button(label=tr("scan.btn_cancel"))
+        self._btn_cancel.add_css_class("destructive-action")
+        self._btn_cancel.add_css_class("pill")
+        self._btn_cancel.set_visible(False)
+        self._btn_cancel.connect("clicked", self._on_cancel_scan)
+        scan_footer.append(self._btn_cancel)
+
+        left_panel.append(scan_footer)
 
         sep = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
 
-        # --- Right column: preview + multi-page toolbar + export ---
-        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        right.set_hexpand(True)
-        right.set_vexpand(True)
-        right.set_margin_top(12)
-        right.set_margin_bottom(12)
-        right.set_margin_start(14)
-        right.set_margin_end(14)
+        # === RIGHT COLUMN: Toolbar + Preview & Thumbnails + FIXED Export footer ===
+        right_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        right_panel.set_hexpand(True)
+        right_panel.set_vexpand(True)
 
+        right_content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        right_content.set_vexpand(True)
+        right_content.set_hexpand(True)
+        right_content.set_margin_top(10)
+        right_content.set_margin_bottom(10)
+        right_content.set_margin_start(14)
+        right_content.set_margin_end(14)
+
+        # Preview top toolbar: Page nav | Zoom | Page tools
         toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
 
+        nav_group = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        nav_group.add_css_class("linked")
         self._btn_prev = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text=tr("scan.prev_page"))
         self._btn_prev.connect("clicked", lambda _b: self._select_page(self._current_index - 1))
+        self._btn_next = Gtk.Button(icon_name="go-next-symbolic", tooltip_text=tr("scan.next_page"))
+        self._btn_next.connect("clicked", lambda _b: self._select_page(self._current_index + 1))
+        nav_group.append(self._btn_prev)
+        nav_group.append(self._btn_next)
 
         self._page_lbl = Gtk.Label(label=tr("scan.no_page"))
         self._page_lbl.add_css_class("heading")
         self._page_lbl.set_margin_start(6)
         self._page_lbl.set_margin_end(6)
 
-        self._btn_next = Gtk.Button(icon_name="go-next-symbolic", tooltip_text=tr("scan.next_page"))
-        self._btn_next.connect("clicked", lambda _b: self._select_page(self._current_index + 1))
-
-        self._btn_move_l = Gtk.Button(icon_name="go-first-symbolic", tooltip_text=tr("scan.move_left"))
-        self._btn_move_l.connect("clicked", lambda _b: self._move_current_page(-1))
-
-        self._btn_move_r = Gtk.Button(icon_name="go-last-symbolic", tooltip_text=tr("scan.move_right"))
-        self._btn_move_r.connect("clicked", lambda _b: self._move_current_page(1))
+        # Zoom controls
+        zoom_group = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        zoom_group.add_css_class("linked")
+        self._btn_zoom_out = Gtk.Button(icon_name="zoom-out-symbolic", tooltip_text=tr("scan.zoom_out"))
+        self._btn_zoom_out.connect("clicked", lambda _b: self._step_zoom(-1))
+        self._btn_zoom_fit = Gtk.Button(label=tr("scan.zoom_fit"), tooltip_text=tr("scan.zoom_fit_tooltip"))
+        self._btn_zoom_fit.connect("clicked", lambda _b: self._set_zoom(0.0))
+        self._btn_zoom_in = Gtk.Button(icon_name="zoom-in-symbolic", tooltip_text=tr("scan.zoom_in"))
+        self._btn_zoom_in.connect("clicked", lambda _b: self._step_zoom(1))
+        zoom_group.append(self._btn_zoom_out)
+        zoom_group.append(self._btn_zoom_fit)
+        zoom_group.append(self._btn_zoom_in)
 
         spacer = Gtk.Box()
         spacer.set_hexpand(True)
@@ -406,11 +490,14 @@ class ScanPage(Gtk.Box):
         self._btn_crop = Gtk.Button(label=tr("scan.crop_btn"))
         self._btn_crop.connect("clicked", self._on_open_crop)
 
+        rot_group = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        rot_group.add_css_class("linked")
         self._btn_rot_l = Gtk.Button(icon_name="object-rotate-left-symbolic", tooltip_text=tr("scan.rotate_left"))
         self._btn_rot_l.connect("clicked", lambda _b: self._rotate_current(-90))
-
         self._btn_rot_r = Gtk.Button(icon_name="object-rotate-right-symbolic", tooltip_text=tr("scan.rotate_right"))
         self._btn_rot_r.connect("clicked", lambda _b: self._rotate_current(90))
+        rot_group.append(self._btn_rot_l)
+        rot_group.append(self._btn_rot_r)
 
         self._btn_del_page = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text=tr("scan.delete_page"))
         self._btn_del_page.add_css_class("destructive-action")
@@ -420,44 +507,118 @@ class ScanPage(Gtk.Box):
         self._btn_clear_all.connect("clicked", self._on_clear_all)
 
         for w in (
-            self._btn_prev,
+            nav_group,
             self._page_lbl,
-            self._btn_next,
-            self._btn_move_l,
-            self._btn_move_r,
+            zoom_group,
             spacer,
             self._btn_crop,
-            self._btn_rot_l,
-            self._btn_rot_r,
+            rot_group,
             self._btn_del_page,
             self._btn_clear_all,
         ):
             toolbar.append(w)
-        right.append(toolbar)
+        right_content.append(toolbar)
 
+        # Preview area stack
         self._preview_stack = Gtk.Stack()
         self._preview_stack.set_vexpand(True)
         self._preview_stack.set_hexpand(True)
 
-        empty_status = Adw.StatusPage(
+        self._empty_status = Adw.StatusPage(
             icon_name="scanner-symbolic",
             title=tr("scan.empty_title"),
             description=tr("scan.empty_desc"),
         )
-        self._preview_stack.add_named(empty_status, "empty")
+        self._empty_scanner_lbl = Gtk.Label(label="")
+        self._empty_scanner_lbl.add_css_class("compact-pill-summary")
+        self._empty_scanner_lbl.add_css_class("dim-label")
+        self._empty_scanner_lbl.set_halign(Gtk.Align.CENTER)
+        self._empty_scanner_lbl.set_visible(False)
+        self._empty_status.set_child(self._empty_scanner_lbl)
+        self._preview_stack.add_named(self._empty_status, "empty")
+
+        preview_container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        preview_container.set_vexpand(True)
+        preview_container.set_hexpand(True)
 
         preview_frame = Gtk.Frame()
         preview_frame.add_css_class("preview-frame")
-        self._picture = Gtk.Picture()
-        self._picture.set_can_shrink(True)
-        self._picture.set_content_fit(Gtk.ContentFit.CONTAIN)
-        preview_frame.set_child(self._picture)
-        self._preview_stack.add_named(preview_frame, "preview")
+        preview_frame.set_vexpand(True)
+        preview_frame.set_hexpand(True)
 
-        right.append(self._preview_stack)
+        self._preview_mode_stack = Gtk.Stack()
+        self._preview_mode_stack.set_vexpand(True)
+        self._preview_mode_stack.set_hexpand(True)
 
-        export_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        export_bar.set_halign(Gtk.Align.END)
+        # Fit-to-window picture
+        self._picture_fit = Gtk.Picture()
+        self._picture_fit.set_can_shrink(True)
+        self._picture_fit.set_content_fit(Gtk.ContentFit.CONTAIN)
+        self._picture_fit.set_margin_top(8)
+        self._picture_fit.set_margin_bottom(8)
+        self._picture_fit.set_margin_start(8)
+        self._picture_fit.set_margin_end(8)
+        self._preview_mode_stack.add_named(self._picture_fit, "fit")
+
+        # Zoomable scrolled picture
+        zoom_scroll = Gtk.ScrolledWindow()
+        zoom_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        zoom_scroll.set_vexpand(True)
+        zoom_scroll.set_hexpand(True)
+        self._picture_zoom = Gtk.Picture()
+        self._picture_zoom.set_can_shrink(False)
+        self._picture_zoom.set_halign(Gtk.Align.CENTER)
+        self._picture_zoom.set_valign(Gtk.Align.CENTER)
+        zoom_scroll.set_child(self._picture_zoom)
+        self._preview_mode_stack.add_named(zoom_scroll, "zoom")
+
+        preview_frame.set_child(self._preview_mode_stack)
+        preview_container.append(preview_frame)
+
+        # Multi-page thumbnail strip + reorder controls
+        self._thumb_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._thumb_bar.add_css_class("thumb-strip")
+        self._thumb_bar.set_visible(False)
+
+        thumb_scroll = Gtk.ScrolledWindow()
+        thumb_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        thumb_scroll.set_hexpand(True)
+        thumb_scroll.set_min_content_height(92)
+        thumb_scroll.set_propagate_natural_height(True)
+
+        self._thumb_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._thumb_box.set_valign(Gtk.Align.CENTER)
+        thumb_scroll.set_child(self._thumb_box)
+        self._thumb_bar.append(thumb_scroll)
+
+        self._reorder_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        self._reorder_box.add_css_class("linked")
+        self._reorder_box.set_valign(Gtk.Align.CENTER)
+        self._btn_move_l = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text=tr("scan.move_left"))
+        self._btn_move_l.connect("clicked", lambda _b: self._move_current_page(-1))
+        self._btn_move_r = Gtk.Button(icon_name="go-next-symbolic", tooltip_text=tr("scan.move_right"))
+        self._btn_move_r.connect("clicked", lambda _b: self._move_current_page(1))
+        self._reorder_box.append(self._btn_move_l)
+        self._reorder_box.append(self._btn_move_r)
+        self._thumb_bar.append(self._reorder_box)
+
+        preview_container.append(self._thumb_bar)
+        self._preview_stack.add_named(preview_container, "preview")
+
+        right_content.append(self._preview_stack)
+        right_panel.append(right_content)
+
+        # Fixed bottom Export footer (aligned with left Scan footer)
+        right_panel.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+
+        export_footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        export_footer.add_css_class("action-footer")
+
+        self._export_info_lbl = Gtk.Label(label="", xalign=0)
+        self._export_info_lbl.add_css_class("dim-label")
+        self._export_info_lbl.set_hexpand(True)
+        self._export_info_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+        export_footer.append(self._export_info_lbl)
 
         self._btn_copy = Gtk.Button()
         copy_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -466,29 +627,37 @@ class ScanPage(Gtk.Box):
         self._btn_copy.set_child(copy_box)
         self._btn_copy.connect("clicked", self._on_photocopy)
 
-        self._btn_save_png = Gtk.Button(label=tr("scan.btn_export_png"))
+        img_export_group = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        img_export_group.add_css_class("linked")
+        self._btn_save_png = Gtk.Button(label=tr("scan.btn_export_png_short"), tooltip_text=tr("scan.btn_export_png"))
         self._btn_save_png.connect("clicked", lambda _b: self._open_save_dialog("PNG"))
-
-        self._btn_save_jpg = Gtk.Button(label=tr("scan.btn_export_jpg"))
+        self._btn_save_jpg = Gtk.Button(label=tr("scan.btn_export_jpg_short"), tooltip_text=tr("scan.btn_export_jpg"))
         self._btn_save_jpg.connect("clicked", lambda _b: self._open_save_dialog("JPEG"))
+        img_export_group.append(self._btn_save_png)
+        img_export_group.append(self._btn_save_jpg)
 
         self._btn_save_pdf = Gtk.Button()
         self._btn_save_pdf.add_css_class("suggested-action")
+        self._btn_save_pdf.add_css_class("pill")
         pdf_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        pdf_box.set_margin_start(8)
+        pdf_box.set_margin_end(8)
         pdf_box.append(Gtk.Image.new_from_icon_name("document-save-symbolic"))
         pdf_box.append(Gtk.Label(label=tr("scan.btn_save_pdf")))
         self._btn_save_pdf.set_child(pdf_box)
         self._btn_save_pdf.connect("clicked", lambda _b: self._open_save_dialog("PDF"))
 
-        for btn in (self._btn_copy, self._btn_save_png, self._btn_save_jpg, self._btn_save_pdf):
-            export_bar.append(btn)
-        right.append(export_bar)
+        export_footer.append(self._btn_copy)
+        export_footer.append(img_export_group)
+        export_footer.append(self._btn_save_pdf)
+        right_panel.append(export_footer)
 
-        self.append(sidebar_scroll)
+        self.append(left_panel)
         self.append(sep)
-        self.append(right)
+        self.append(right_panel)
 
         self._refresh_profile_model(0)
+        self._update_adjustments_subtitle()
         self._update_page_ui()
 
     def set_capabilities(self, caps: PrinterCapabilities) -> None:
@@ -499,30 +668,68 @@ class ScanPage(Gtk.Box):
         if not scanners:
             self._combo_scanner.set_model(Gtk.StringList.new([tr("scan.no_scanner")]))
             self._combo_scanner.set_selected(0)
+            self._combo_scanner.set_tooltip_text("")
+            self._empty_scanner_lbl.set_visible(False)
             self._btn_scan.set_sensitive(False)
             return
 
         self._combo_scanner.set_model(Gtk.StringList.new([s.label for s in scanners]))
         selected = 0
         if preferred_device:
+            matched = False
             for idx, s in enumerate(scanners):
                 if s.device == preferred_device:
                     selected = idx
+                    matched = True
                     break
+            if not matched:
+                pref_model = extract_scanner_model(preferred_device)
+                if pref_model:
+                    for idx, s in enumerate(scanners):
+                        s_model = extract_scanner_model(s.device, s.label)
+                        if s_model and (s_model == pref_model or pref_model in s_model or s_model in pref_model):
+                            selected = idx
+                            break
         self._combo_scanner.set_selected(selected)
         self._btn_scan.set_sensitive(not self._scanning)
+        self._sync_scanner_hint()
+
+    def _on_scanner_selection_changed(self, _combo: Adw.ComboRow, _pspec) -> None:
+        self._sync_scanner_hint()
+
+    def _sync_scanner_hint(self) -> None:
+        scanner = self._current_scanner()
+        if scanner is None:
+            self._combo_scanner.set_tooltip_text("")
+            self._empty_scanner_lbl.set_visible(False)
+            return
+        self._combo_scanner.set_tooltip_text(f"{scanner.label}\n{scanner.device}")
+        self._empty_scanner_lbl.set_text(tr("scan.empty_scanner_hint", scanner=scanner.label))
+        self._empty_scanner_lbl.set_visible(True)
 
     def apply_defaults(self, dpi: int, mode: str, page_format: str) -> None:
-        for i, (_, val) in enumerate(DPI_KEYS):
+        for i, (_lbl, val, _tip) in enumerate(DPI_KEYS):
             if val == dpi:
-                self._combo_dpi.set_selected(i)
+                self._seg_dpi.set_selected(i)
                 break
-        for i, (_, val) in enumerate(MODE_KEYS):
+        for i, (_short, val, _tip) in enumerate(MODE_KEYS):
             if val == mode:
-                self._combo_mode.set_selected(i)
+                self._seg_mode.set_selected(i)
                 break
         if page_format in FORMAT_VALUES:
             self._combo_format.set_selected(FORMAT_VALUES.index(page_format))
+
+    def _update_adjustments_subtitle(self) -> None:
+        parts: list[str] = []
+        b = int(self._spin_brightness.get_value())
+        c = int(self._spin_contrast.get_value())
+        if b != 0:
+            parts.append(f"{tr('scan.brightness')} {b:+d}")
+        if c != 0:
+            parts.append(f"{tr('scan.contrast')} {c:+d}")
+        if self._switch_ocr.get_visible() and self._switch_ocr.get_active():
+            parts.append("OCR")
+        self._adj_expander.set_subtitle(" • ".join(parts) if parts else tr("scan.adjustments_default"))
 
     def cleanup(self) -> None:
         self._controller.cancel()
@@ -546,9 +753,9 @@ class ScanPage(Gtk.Box):
             return
         prof = self._profiles[idx - 1]
         src = str(prof.get("source", "flatbed"))
-        for i, (_, val) in enumerate(SOURCE_KEYS):
+        for i, (_short, val, _tip) in enumerate(SOURCE_KEYS):
             if val == src:
-                self._combo_source.set_selected(i)
+                self._seg_source.set_selected(i)
                 break
         self.apply_defaults(
             dpi=int(prof.get("dpi", 300)),
@@ -582,7 +789,7 @@ class ScanPage(Gtk.Box):
         box.append(Gtk.Label(label=tr("scan.profile_prompt_body"), xalign=0))
 
         entry = Gtk.Entry()
-        dpi = DPI_KEYS[self._combo_dpi.get_selected()][1]
+        dpi = DPI_KEYS[self._seg_dpi.get_selected()][1]
         fmt = FORMAT_VALUES[self._combo_format.get_selected()]
         entry.set_text(f"{fmt} {dpi} DPI")
         box.append(entry)
@@ -594,8 +801,8 @@ class ScanPage(Gtk.Box):
             self._profiles.append(
                 {
                     "name": name,
-                    "source": SOURCE_KEYS[self._combo_source.get_selected()][1],
-                    "mode": MODE_KEYS[self._combo_mode.get_selected()][1],
+                    "source": SOURCE_KEYS[self._seg_source.get_selected()][1],
+                    "mode": MODE_KEYS[self._seg_mode.get_selected()][1],
                     "dpi": dpi,
                     "page_format": fmt,
                 }
@@ -632,22 +839,22 @@ class ScanPage(Gtk.Box):
     def _on_start_scan(self, _btn: Gtk.Button) -> None:
         scanner = self._current_scanner()
         if scanner is None:
-            self._on_toast(tr("scan.toast_no_scanner"))
+            self._on_error(tr("scan.toast_no_scanner"))
             return
 
         opts = ScanOptions(
             device=scanner.device,
             backend=scanner.backend,
-            source=SOURCE_KEYS[self._combo_source.get_selected()][1],
-            mode=MODE_KEYS[self._combo_mode.get_selected()][1],
-            dpi=DPI_KEYS[self._combo_dpi.get_selected()][1],
+            source=SOURCE_KEYS[self._seg_source.get_selected()][1],
+            mode=MODE_KEYS[self._seg_mode.get_selected()][1],
+            dpi=DPI_KEYS[self._seg_dpi.get_selected()][1],
             page_format=FORMAT_VALUES[self._combo_format.get_selected()],
             brightness=int(self._spin_brightness.get_value()),
             contrast=int(self._spin_contrast.get_value()),
         )
 
         self._scanning = True
-        self._btn_scan.set_sensitive(False)
+        self._btn_scan.set_visible(False)
         self._btn_cancel.set_visible(True)
         self._scan_status_box.set_visible(True)
         self._scan_spinner.start()
@@ -656,9 +863,25 @@ class ScanPage(Gtk.Box):
         def on_status(msg: str) -> None:
             GLib.idle_add(self._scan_status_lbl.set_text, msg)
 
+        def resolve_fallback(failed_device: str) -> Optional[tuple[str, str]]:
+            ip_hint = self._get_printer_ip() if self._get_printer_ip else None
+            fresh = list_scanners(use_full_probe=True, printer_ip=ip_hint)
+            replacement = pick_fallback_scanner(failed_device, fresh)
+            if replacement is None:
+                return None
+            if self._on_scanners_refreshed:
+                GLib.idle_add(self._on_scanners_refreshed, fresh, replacement.device)
+            else:
+                GLib.idle_add(self.set_scanners, fresh, replacement.device)
+            return replacement.device, replacement.backend
+
         def worker() -> None:
             try:
-                new_pages = self._controller.scan(opts, on_status=on_status)
+                new_pages = self._controller.scan(
+                    opts,
+                    on_status=on_status,
+                    resolve_fallback=resolve_fallback,
+                )
 
                 def on_ok() -> None:
                     self._finish_scan_ui()
@@ -678,7 +901,7 @@ class ScanPage(Gtk.Box):
 
                 def on_err() -> None:
                     self._finish_scan_ui()
-                    self._on_toast(tr("scan.toast_error", error=err_msg))
+                    self._on_error(tr("scan.toast_error", error=err_msg))
 
                 GLib.idle_add(on_err)
 
@@ -689,11 +912,26 @@ class ScanPage(Gtk.Box):
         self._scan_spinner.stop()
         self._scan_status_box.set_visible(False)
         self._btn_cancel.set_visible(False)
+        self._btn_scan.set_visible(True)
         self._btn_scan.set_sensitive(bool(self._scanners))
 
     def _on_cancel_scan(self, _btn: Gtk.Button) -> None:
         self._scan_status_lbl.set_text(tr("scan.status_cancelling"))
         self._controller.cancel()
+
+    # --- Zoom & Page navigation ---
+    def _set_zoom(self, zoom: float) -> None:
+        self._zoom = zoom
+        self._render_active_preview()
+
+    def _step_zoom(self, direction: int) -> None:
+        if self._zoom == 0.0:
+            self._zoom = 1.25 if direction > 0 else 0.75
+        else:
+            closest_idx = min(range(len(ZOOM_STEPS)), key=lambda i: abs(ZOOM_STEPS[i] - self._zoom))
+            next_idx = max(0, min(len(ZOOM_STEPS) - 1, closest_idx + direction))
+            self._zoom = ZOOM_STEPS[next_idx]
+        self._render_active_preview()
 
     def _select_page(self, index: int) -> None:
         if not self._pages:
@@ -709,6 +947,75 @@ class ScanPage(Gtk.Box):
         self._pages[self._current_index], self._pages[new_idx] = self._pages[new_idx], self._pages[self._current_index]
         self._select_page(new_idx)
 
+    def _rebuild_thumbnails(self) -> None:
+        while child := self._thumb_box.get_first_child():
+            self._thumb_box.remove(child)
+
+        if not self._pages:
+            self._thumb_bar.set_visible(False)
+            return
+
+        self._thumb_bar.set_visible(True)
+        self._reorder_box.set_visible(len(self._pages) >= 2)
+
+        for idx, page in enumerate(self._pages):
+            btn = Gtk.Button()
+            btn.add_css_class("thumb-btn")
+            if idx == self._current_index:
+                btn.add_css_class("thumb-active")
+
+            vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            try:
+                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(page.path), 54, 68, True)
+                pic = Gtk.Picture.new_for_pixbuf(pb)
+                pic.set_size_request(54, 68)
+                pic.set_can_shrink(True)
+                pic.set_content_fit(Gtk.ContentFit.CONTAIN)
+                vbox.append(pic)
+            except Exception:
+                ico = Gtk.Image.new_from_icon_name("image-x-generic-symbolic")
+                ico.set_pixel_size(36)
+                vbox.append(ico)
+
+            num_lbl = Gtk.Label(label=str(idx + 1))
+            num_lbl.add_css_class("caption")
+            num_lbl.add_css_class("numeric")
+            vbox.append(num_lbl)
+
+            btn.set_child(vbox)
+            btn.connect("clicked", lambda _b, i=idx: self._select_page(i))
+            self._thumb_box.append(btn)
+
+    def _render_active_preview(self) -> None:
+        has_pages = bool(self._pages) and 0 <= self._current_index < len(self._pages)
+        if not has_pages:
+            self._btn_zoom_fit.set_label(tr("scan.zoom_fit"))
+            return
+
+        page = self._pages[self._current_index]
+        try:
+            if self._zoom == 0.0:
+                tex = Gdk.Texture.new_from_filename(str(page.path))
+                self._picture_fit.set_paintable(tex)
+                self._preview_mode_stack.set_visible_child_name("fit")
+                self._btn_zoom_fit.set_label(tr("scan.zoom_fit"))
+            else:
+                pb = GdkPixbuf.Pixbuf.new_from_file(str(page.path))
+                # Base visual width ~560px at 100% so 300 DPI scans don't blow up to 2500px
+                pw, ph = pb.get_width(), pb.get_height()
+                base_scale = min(1.0, 560.0 / max(1, pw))
+                target_w = max(80, int(pw * base_scale * self._zoom))
+                target_h = max(80, int(ph * base_scale * self._zoom))
+                scaled = pb.scale_simple(target_w, target_h, GdkPixbuf.InterpType.BILINEAR)
+                if scaled is not None:
+                    self._picture_zoom.set_pixbuf(scaled)
+                    self._picture_zoom.set_size_request(target_w, target_h)
+                self._preview_mode_stack.set_visible_child_name("zoom")
+                self._btn_zoom_fit.set_label(f"{int(self._zoom * 100)} %")
+            self._preview_stack.set_visible_child_name("preview")
+        except Exception as exc:
+            self._on_error(tr("scan.toast_preview_error", error=exc))
+
     def _update_page_ui(self) -> None:
         total = len(self._pages)
         has_pages = total > 0 and 0 <= self._current_index < total
@@ -717,6 +1024,9 @@ class ScanPage(Gtk.Box):
         self._btn_next.set_sensitive(has_pages and self._current_index < total - 1)
         self._btn_move_l.set_sensitive(has_pages and self._current_index > 0)
         self._btn_move_r.set_sensitive(has_pages and self._current_index < total - 1)
+        self._btn_zoom_out.set_sensitive(has_pages)
+        self._btn_zoom_fit.set_sensitive(has_pages)
+        self._btn_zoom_in.set_sensitive(has_pages)
         self._btn_crop.set_sensitive(has_pages)
         self._btn_rot_l.set_sensitive(has_pages)
         self._btn_rot_r.set_sensitive(has_pages)
@@ -729,18 +1039,17 @@ class ScanPage(Gtk.Box):
 
         if not has_pages:
             self._page_lbl.set_text(tr("scan.no_page"))
+            self._export_info_lbl.set_text("")
             self._preview_stack.set_visible_child_name("empty")
-            self._picture.set_paintable(None)
+            self._picture_fit.set_paintable(None)
+            self._rebuild_thumbnails()
             return
 
         self._page_lbl.set_text(tr("scan.page_counter", current=self._current_index + 1, total=total))
-        page = self._pages[self._current_index]
-        try:
-            tex = Gdk.Texture.new_from_filename(str(page.path))
-            self._picture.set_paintable(tex)
-            self._preview_stack.set_visible_child_name("preview")
-        except Exception as exc:
-            self._on_toast(tr("scan.toast_preview_error", error=exc))
+        active_dpi = self._pages[self._current_index].dpi or 300
+        self._export_info_lbl.set_text(tr("scan.footer_pages", count=total, dpi=active_dpi))
+        self._render_active_preview()
+        self._rebuild_thumbnails()
 
     def _on_open_crop(self, _btn: Gtk.Button) -> None:
         if not (0 <= self._current_index < len(self._pages)):
@@ -756,7 +1065,7 @@ class ScanPage(Gtk.Box):
                 self._update_page_ui()
                 self._on_toast(tr("scan.crop_done"))
             except Exception as exc:
-                self._on_toast(tr("scan.crop_error", error=exc))
+                self._on_error(tr("scan.crop_error", error=exc))
 
         dlg = CropDialog(root, page, on_apply=do_crop)
         dlg.present()
@@ -769,7 +1078,7 @@ class ScanPage(Gtk.Box):
             rotate_page_image(page, delta)
             self._update_page_ui()
         except Exception as exc:
-            self._on_toast(tr("scan.toast_rotate_error", error=exc))
+            self._on_error(tr("scan.toast_rotate_error", error=exc))
 
     def _on_delete_page(self, _btn: Gtk.Button) -> None:
         if not (0 <= self._current_index < len(self._pages)):
@@ -782,6 +1091,7 @@ class ScanPage(Gtk.Box):
     def _on_clear_all(self, _btn: Gtk.Button) -> None:
         self._pages.clear()
         self._current_index = -1
+        self._zoom = 0.0
         self._update_page_ui()
 
     def _open_save_dialog(self, fmt: str) -> None:
@@ -823,20 +1133,20 @@ class ScanPage(Gtk.Box):
                     msg = tr("scan.toast_images_saved", count=len(saved), name=saved[0].name)
                 GLib.idle_add(self._on_toast, msg)
             except Exception as exc:
-                GLib.idle_add(self._on_toast, tr("scan.toast_save_error", error=exc))
+                GLib.idle_add(self._on_error, tr("scan.toast_save_error", error=exc))
 
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_photocopy(self, _btn: Gtk.Button) -> None:
         printer_name = self._get_printer_name()
         if not printer_name:
-            self._on_toast(tr("scan.toast_no_copy_printer"))
+            self._on_error(tr("scan.toast_no_copy_printer"))
             return
         if not self._pages:
             return
 
         root = self.get_root()
-        default_mono = MODE_KEYS[self._combo_mode.get_selected()][1] in ("gray", "bw")
+        default_mono = MODE_KEYS[self._seg_mode.get_selected()][1] in ("gray", "bw")
 
         def run_copy(copies: int, color_mode: str, sides: str, id_card: bool) -> None:
             pages_copy = list(self._pages)
@@ -856,7 +1166,7 @@ class ScanPage(Gtk.Box):
                     )
                     GLib.idle_add(self._on_toast, tr("scan.toast_copy_sent", printer=printer_name, job_id=job_id))
                 except Exception as exc:
-                    GLib.idle_add(self._on_toast, tr("scan.toast_copy_error", error=exc))
+                    GLib.idle_add(self._on_error, tr("scan.toast_copy_error", error=exc))
 
             threading.Thread(target=worker, daemon=True).start()
 

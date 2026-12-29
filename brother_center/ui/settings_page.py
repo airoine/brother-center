@@ -1,10 +1,10 @@
-"""Settings tab: printer, network IP, scanner, language selector, folder, and diagnostics."""
+"""Settings tab: 2-column configuration & system diagnostics with fixed bottom action bar."""
 
 from __future__ import annotations
 
 import shutil
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 import gi
 
@@ -15,6 +15,7 @@ from gi.repository import Adw, Gio, GLib, Gtk
 from brother_center.discovery import DiscoveredPrinter, DiscoveredScanner
 from brother_center.i18n import available_languages, detect_system_language, tr
 from brother_center.scanner import ocr_backend_available
+from brother_center.ui.print_page import _SegmentedButtons
 
 
 REFRESH_KEYS = [
@@ -24,35 +25,52 @@ REFRESH_KEYS = [
     ("settings.refresh_0", 0),
 ]
 
+THEME_KEYS = [
+    ("settings.theme_system", "system", "settings.theme_system_tip"),
+    ("settings.theme_light", "light", "settings.theme_light"),
+    ("settings.theme_dark", "dark", "settings.theme_dark"),
+]
 
-class SettingsPage(Gtk.ScrolledWindow):
-    """Persistent configuration and system diagnostics."""
+
+class SettingsPage(Gtk.Box):
+    """2-column persistent configuration (left) and system diagnostics (right) with fixed Save bar."""
 
     def __init__(
         self,
         config: dict[str, Any],
         on_save: Callable[[dict[str, Any]], None],
         on_rediscover: Callable[[], None],
+        on_theme_changed: Optional[Callable[[str], None]] = None,
     ) -> None:
-        super().__init__()
-        self.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self._config = dict(config)
         self._on_save = on_save
         self._on_rediscover = on_rediscover
+        self._on_theme_changed = on_theme_changed
         self._printers: list[DiscoveredPrinter] = []
         self._scanners: list[DiscoveredScanner] = []
 
-        clamp = Adw.Clamp(maximum_size=780, tightening_threshold=560)
-        clamp.set_margin_top(20)
-        clamp.set_margin_bottom(28)
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_vexpand(True)
+        scroll.set_hexpand(True)
+
+        clamp = Adw.Clamp(maximum_size=1140, tightening_threshold=760)
+        clamp.set_margin_top(14)
+        clamp.set_margin_bottom(18)
         clamp.set_margin_start(16)
         clamp.set_margin_end(16)
 
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=20)
-        clamp.set_child(root)
-        self.set_child(clamp)
+        columns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
+        columns.set_homogeneous(False)
+        clamp.set_child(columns)
+        scroll.set_child(clamp)
 
-        # --- Printer & scanner connection ---
+        # === LEFT COLUMN: Connection + Preferences ===
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        left.set_hexpand(True)
+        columns.append(left)
+
         dev_group = Adw.PreferencesGroup(
             title=tr("settings.conn_title"),
             description=tr("settings.conn_desc"),
@@ -70,17 +88,26 @@ class SettingsPage(Gtk.ScrolledWindow):
         self._combo_scanner.set_model(Gtk.StringList.new([tr("settings.auto")]))
         dev_group.add(self._combo_scanner)
 
-        root.append(dev_group)
+        left.append(dev_group)
 
-        # --- General preferences ---
         pref_group = Adw.PreferencesGroup(title=tr("settings.prefs_title"))
 
-        # Language selector (System default + all discovered locale files)
+        row_theme = Adw.ActionRow(title=tr("settings.theme"))
+        self._seg_theme = _SegmentedButtons(
+            [(tr(lbl_k), tr(tip_k)) for lbl_k, _val, tip_k in THEME_KEYS],
+            on_changed=self._on_theme_selected,
+        )
+        cur_scheme = str(self._config.get("color_scheme", "system")).lower()
+        theme_idx = next((i for i, (_l, v, _t) in enumerate(THEME_KEYS) if v == cur_scheme), 0)
+        self._seg_theme.set_selected(theme_idx)
+        row_theme.add_suffix(self._seg_theme)
+        pref_group.add(row_theme)
+
         langs = available_languages()
         sys_code = detect_system_language()
         sys_name = dict(langs).get(sys_code, sys_code.upper())
         self._lang_codes: list[str] = ["auto"] + [code for code, _ in langs]
-        lang_labels = [tr("settings.language_auto", lang=sys_name)] + [name for _, name in langs]
+        lang_labels = [tr("settings.language_auto_short", lang=sys_name)] + [name for _, name in langs]
 
         self._combo_lang = Adw.ComboRow(title=tr("settings.language"))
         self._combo_lang.set_model(Gtk.StringList.new(lang_labels))
@@ -106,34 +133,24 @@ class SettingsPage(Gtk.ScrolledWindow):
         self._switch_notif.set_active(bool(self._config.get("enable_notifications", True)))
         pref_group.add(self._switch_notif)
 
-        self._save_dir_row = Adw.ActionRow(
-            title=tr("settings.save_dir"),
-            subtitle=str(self._config.get("default_save_dir", str(Path.home() / "Documents"))),
-        )
+        self._save_dir_row = Adw.ActionRow()
+        self._save_dir_row.set_use_markup(False)
+        self._save_dir_row.set_title(tr("settings.save_dir"))
+        self._save_dir_row.set_subtitle(str(self._config.get("default_save_dir", str(Path.home() / "Documents"))))
         btn_dir = Gtk.Button(label=tr("settings.btn_choose"))
         btn_dir.set_valign(Gtk.Align.CENTER)
         btn_dir.connect("clicked", self._on_pick_folder)
         self._save_dir_row.add_suffix(btn_dir)
         pref_group.add(self._save_dir_row)
 
-        root.append(pref_group)
+        left.append(pref_group)
 
-        # Save / Re-detect buttons
-        btn_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        btn_bar.set_halign(Gtk.Align.END)
+        # === RIGHT COLUMN: System Diagnostics ===
+        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        right.set_size_request(370, -1)
+        right.set_hexpand(False)
+        columns.append(right)
 
-        btn_redetect = Gtk.Button(label=tr("settings.btn_redetect"))
-        btn_redetect.connect("clicked", lambda _b: self._on_rediscover())
-
-        btn_save = Gtk.Button(label=tr("settings.btn_save"))
-        btn_save.add_css_class("suggested-action")
-        btn_save.connect("clicked", self._handle_save)
-
-        btn_bar.append(btn_redetect)
-        btn_bar.append(btn_save)
-        root.append(btn_bar)
-
-        # --- System diagnostics ---
         diag_group = Adw.PreferencesGroup(
             title=tr("settings.diag_title"),
             description=tr("settings.diag_desc"),
@@ -156,7 +173,35 @@ class SettingsPage(Gtk.ScrolledWindow):
             row.add_suffix(ico)
             diag_group.add(row)
 
-        root.append(diag_group)
+        right.append(diag_group)
+
+        self.append(scroll)
+
+        # --- Fixed bottom action bar ---
+        self.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        footer.add_css_class("action-footer")
+
+        btn_redetect = Gtk.Button()
+        redetect_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        redetect_box.append(Gtk.Image.new_from_icon_name("view-refresh-symbolic"))
+        redetect_box.append(Gtk.Label(label=tr("settings.btn_redetect")))
+        btn_redetect.set_child(redetect_box)
+        btn_redetect.connect("clicked", lambda _b: self._on_rediscover())
+
+        spacer = Gtk.Box()
+        spacer.set_hexpand(True)
+
+        btn_save = Gtk.Button(label=tr("settings.btn_save"))
+        btn_save.add_css_class("suggested-action")
+        btn_save.add_css_class("pill")
+        btn_save.connect("clicked", self._handle_save)
+
+        footer.append(btn_redetect)
+        footer.append(spacer)
+        footer.append(btn_save)
+        self.append(footer)
 
     def update_devices(
         self,
@@ -206,6 +251,13 @@ class SettingsPage(Gtk.ScrolledWindow):
         if folder and folder.get_path():
             self._save_dir_row.set_subtitle(folder.get_path())
 
+    def _on_theme_selected(self, idx: int) -> None:
+        if 0 <= idx < len(THEME_KEYS):
+            scheme = THEME_KEYS[idx][1]
+            self._config["color_scheme"] = scheme
+            if self._on_theme_changed:
+                self._on_theme_changed(scheme)
+
     def _handle_save(self, _btn: Gtk.Button) -> None:
         p_sel = self._combo_printer.get_selected()
         printer_name = self._printers[p_sel - 1].name if 0 < p_sel <= len(self._printers) else ""
@@ -216,7 +268,11 @@ class SettingsPage(Gtk.ScrolledWindow):
         lang_sel = self._combo_lang.get_selected()
         lang_code = self._lang_codes[lang_sel] if 0 <= lang_sel < len(self._lang_codes) else "auto"
 
+        theme_sel = self._seg_theme.get_selected()
+        color_scheme = THEME_KEYS[theme_sel][1] if 0 <= theme_sel < len(THEME_KEYS) else "system"
+
         self._config["language"] = lang_code
+        self._config["color_scheme"] = color_scheme
         self._config["printer_name"] = printer_name
         self._config["printer_ip"] = self._entry_ip.get_text().strip()
         self._config["scanner_device"] = scanner_dev
