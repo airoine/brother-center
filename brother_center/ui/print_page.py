@@ -554,6 +554,10 @@ class PrintPage(Gtk.Box):
             orientation=ORIENTATION_KEYS[self._combo_orientation.get_selected()][1],
         )
 
+    def trigger_print(self) -> None:
+        if self._files and self._btn_print.get_sensitive():
+            self._on_launch_print(self._btn_print)
+
     def _on_launch_print(self, _btn: Gtk.Button) -> None:
         printer_name = self._get_printer_name()
         if not printer_name:

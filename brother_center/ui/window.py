@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import gi
 
@@ -135,6 +135,7 @@ class MainWindow(Adw.ApplicationWindow):
             on_save=self._on_save_config,
             on_rediscover=self.rediscover_all_async,
             on_theme_changed=self._on_theme_changed,
+            on_toast=self.show_toast,
         )
 
         p1 = self._stack.add_titled(self._dashboard, "dashboard", tr("tab.dashboard"))
@@ -150,9 +151,96 @@ class MainWindow(Adw.ApplicationWindow):
         p4.set_icon_name("emblem-system-symbolic")
 
         self.connect("close-request", self._on_close)
+        self._install_shortcuts()
 
         self.rediscover_all_async()
         self._reset_auto_refresh()
+
+    def _install_shortcuts(self) -> None:
+        """Install global keyboard shortcuts for fast navigation and scan/print actions."""
+        ctrl = Gtk.ShortcutController.new()
+        ctrl.set_scope(Gtk.ShortcutScope.MANAGED)
+
+        def add_sc(accel: str, handler: Callable[[], bool]) -> None:
+            trig = Gtk.ShortcutTrigger.parse_string(accel)
+            if trig is None:
+                return
+            action = Gtk.CallbackAction.new(lambda _w, _args: handler())
+            ctrl.add_shortcut(Gtk.Shortcut.new(trig, action))
+
+        def _tab(name: str) -> bool:
+            self.select_tab(name)
+            return True
+
+        def _refresh() -> bool:
+            self.refresh_status_async()
+            return True
+
+        def _ctrl_enter() -> bool:
+            if self._stack.get_visible_child_name() == "scan":
+                self._scan_page.trigger_scan()
+                return True
+            return False
+
+        def _ctrl_p() -> bool:
+            cur = self._stack.get_visible_child_name()
+            if cur == "print":
+                self._print_page.trigger_print()
+                return True
+            if cur == "scan":
+                self._scan_page.trigger_photocopy()
+                return True
+            return False
+
+        def _ctrl_s() -> bool:
+            cur = self._stack.get_visible_child_name()
+            if cur == "scan":
+                self._scan_page.trigger_save_pdf()
+                return True
+            if cur == "settings":
+                self._settings_page.trigger_save()
+                return True
+            return False
+
+        def _ctrl_c() -> bool:
+            if self._stack.get_visible_child_name() != "scan":
+                return False
+            # Do not override normal text copying inside entry fields or selectable labels
+            focus = self.get_focus()
+            if isinstance(focus, (Gtk.Editable, Gtk.Text)):
+                return False
+            if isinstance(focus, Gtk.Label) and focus.get_selectable():
+                return False
+            self._scan_page.copy_current_page_to_clipboard()
+            return True
+
+        def _zoom(mode: str) -> bool:
+            if self._stack.get_visible_child_name() != "scan":
+                return False
+            if mode == "in":
+                self._scan_page.zoom_in()
+            elif mode == "out":
+                self._scan_page.zoom_out()
+            else:
+                self._scan_page.zoom_fit()
+            return True
+
+        add_sc("<Control>1", lambda: _tab("dashboard"))
+        add_sc("<Control>2", lambda: _tab("print"))
+        add_sc("<Control>3", lambda: _tab("scan"))
+        add_sc("<Control>4", lambda: _tab("settings"))
+        add_sc("<Control>r", _refresh)
+        add_sc("F5", _refresh)
+        add_sc("<Control>Return", _ctrl_enter)
+        add_sc("<Control>p", _ctrl_p)
+        add_sc("<Control>s", _ctrl_s)
+        add_sc("<Control>c", _ctrl_c)
+        add_sc("<Control>plus", lambda: _zoom("in"))
+        add_sc("<Control>equal", lambda: _zoom("in"))
+        add_sc("<Control>minus", lambda: _zoom("out"))
+        add_sc("<Control>0", lambda: _zoom("fit"))
+
+        self.add_controller(ctrl)
 
     def select_tab(self, name: str) -> None:
         self._stack.set_visible_child_name(name)
@@ -169,9 +257,17 @@ class MainWindow(Adw.ApplicationWindow):
     def get_printer_ip(self) -> Optional[str]:
         return self._active_ip
 
-    def show_toast(self, message: str) -> None:
+    def show_toast(
+        self,
+        message: str,
+        action_label: Optional[str] = None,
+        on_action: Optional[Callable[[], None]] = None,
+    ) -> None:
         self._error_banner.set_revealed(False)
-        toast = Adw.Toast(title=message, timeout=3)
+        toast = Adw.Toast(title=message, timeout=5 if action_label else 3)
+        if action_label and on_action is not None:
+            toast.set_button_label(action_label)
+            toast.connect("button-clicked", lambda _t: on_action())
         self._toast_overlay.add_toast(toast)
 
     def show_error(self, message: str) -> None:

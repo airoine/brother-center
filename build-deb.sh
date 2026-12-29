@@ -26,8 +26,9 @@ mkdir -p \
 cp -r "${ROOT_DIR}/brother_center" "${BUILD_DIR}/usr/lib/${PKG_NAME}/"
 find "${BUILD_DIR}/usr/lib/${PKG_NAME}" -name "__pycache__" -type d -exec rm -rf {} +
 
-# Copier le lanceur, le .desktop (nommé selon APP_ID pour Wayland/GNOME) et l'icône SVG
+# Copier les lanceurs, le .desktop (nommé selon APP_ID pour Wayland/GNOME) et l'icône SVG
 install -m 0755 "${ROOT_DIR}/bin/brother-center" "${BUILD_DIR}/usr/bin/brother-center"
+install -m 0755 "${ROOT_DIR}/bin/brother-center-mcp" "${BUILD_DIR}/usr/bin/brother-center-mcp"
 install -m 0644 "${ROOT_DIR}/data/brother-center.desktop" "${BUILD_DIR}/usr/share/applications/${APP_ID}.desktop"
 install -m 0644 "${ROOT_DIR}/data/brother-center.svg" "${BUILD_DIR}/usr/share/icons/hicolor/scalable/apps/${APP_ID}.svg"
 
@@ -57,7 +58,8 @@ Description: All-in-one GTK 4 utility for Brother printers on Linux
     and desktop "Open With" integration;
   - flatbed and multi-page ADF scanning with quick profiles, page reordering,
     cropping, optional OCR PDF export, and ID Card / duplex photocopying;
-  - CUPS print queue management, desktop notifications, and multilingual UI
+  - CUPS print queue management, desktop notifications, built-in stdio MCP
+    server for AI agents (brother-center-mcp), and multilingual UI
     (English, French, Spanish, German) following system locale.
 EOF
 

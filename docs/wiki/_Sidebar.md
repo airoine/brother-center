@@ -2,6 +2,7 @@
 
 * **[Home & Screenshots](Home)**
 * **[Installation (Ubuntu / Debian / Fedora)](Installation)**
+* **[MCP Server (AI Agents)](MCP-Server)**
 * **[Usage & CLI Commands](Usage-and-Commands)**
 * **[Troubleshooting](Troubleshooting)**
 * **[Translations & Development](Translations-and-Development)**

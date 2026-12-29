@@ -12,8 +12,10 @@ CANDIDATES = (
 )
 
 for candidate in CANDIDATES:
-    if os.path.isdir(os.path.join(candidate, "brother_center")) and candidate not in sys.path:
-        sys.path.insert(0, candidate)
+    if os.path.isdir(os.path.join(candidate, "brother_center")):
+        if candidate not in sys.path:
+            sys.path.insert(0, candidate)
+        break
 
 from brother_center.app import main
 

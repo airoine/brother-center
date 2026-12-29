@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -37,6 +38,7 @@ from brother_center.ipp_client import (
     format_uptime,
     translate_reason,
 )
+from brother_center.mcp_server import BrotherMcpServer, mcp_client_config_snippet
 from brother_center.printer import PrintOptions, build_cups_options, generate_color_test_page
 from brother_center.scanner import (
     ScanOptions,
@@ -46,8 +48,11 @@ from brother_center.scanner import (
     crop_page_image,
     export_pages_images,
     export_pages_pdf,
+    format_file_size,
+    interleave_duplex_pages,
     is_stale_device_open_error,
     rotate_page_image,
+    toggle_clean_document,
 )
 from brother_center.snmp_client import _decode_oid, _encode_oid, parse_snmp_supplies, query_snmp_maintenance
 
@@ -492,6 +497,213 @@ class TestScanner(unittest.TestCase):
             self.assertIn("open of device", str(ctx.exception))
         finally:
             ctrl.cleanup()
+
+    def test_interleave_duplex_pages(self) -> None:
+        fronts = [ScannedPage(Path(f"f{i}.png"), 300) for i in (1, 3, 5)]
+        backs_rev = [ScannedPage(Path(f"b{i}.png"), 300) for i in (6, 4, 2)]
+        merged = interleave_duplex_pages(fronts, backs_rev, reverse_backs=True)
+        self.assertEqual([p.path.name for p in merged], ["f1.png", "b2.png", "f3.png", "b4.png", "f5.png", "b6.png"])
+
+        backs_fwd = [ScannedPage(Path(f"b{i}.png"), 300) for i in (2, 4, 6)]
+        merged_fwd = interleave_duplex_pages(fronts, backs_fwd, reverse_backs=False)
+        self.assertEqual([p.path.name for p in merged_fwd], ["f1.png", "b2.png", "f3.png", "b4.png", "f5.png", "b6.png"])
+
+        # Unequal lengths (e.g. last page single-sided: 3 fronts, 2 backs)
+        merged_short = interleave_duplex_pages(fronts, [ScannedPage(Path("b4.png"), 300), ScannedPage(Path("b2.png"), 300)], reverse_backs=True)
+        self.assertEqual([p.path.name for p in merged_short], ["f1.png", "b2.png", "f3.png", "b4.png", "f5.png"])
+
+    def test_toggle_clean_document_and_rotation_sync(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="bc-clean-") as tmp:
+            p = Path(tmp) / "page.png"
+            # Dull grayish paper background + dark text patch
+            im = Image.new("RGB", (400, 500), (226, 224, 218))
+            for x in range(60, 200):
+                for y in range(60, 120):
+                    im.putpixel((x, y), (45, 45, 48))
+            im.save(p, "PNG")
+
+            sp = ScannedPage(p, 300)
+            self.assertTrue(toggle_clean_document(sp))
+            self.assertTrue(sp.enhanced)
+            with Image.open(sp.path) as cleaned:
+                self.assertEqual(cleaned.getpixel((10, 10)), (255, 255, 255))
+
+            # Rotate while enhanced, then toggle off -> restored image should keep rotation
+            rotate_page_image(sp, 90)
+            self.assertFalse(toggle_clean_document(sp))
+            self.assertFalse(sp.enhanced)
+            with Image.open(sp.path) as restored:
+                self.assertEqual(restored.size, (500, 400))
+                self.assertEqual(restored.getpixel((10, 10)), (226, 224, 218))
+
+    def test_export_pdf_presets_and_compact_under_2mb(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="bc-pdf-") as tmp:
+            tdir = Path(tmp)
+            # Create 4 realistic noisy 300 DPI pages (~2480x3508 would be slow in CI; use 1200x1700 noisy RGB)
+            pages: list[ScannedPage] = []
+            for idx in range(4):
+                p = tdir / f"noisy_{idx}.png"
+                raw = os.urandom(1200 * 1700 * 3)
+                Image.frombytes("RGB", (1200, 1700), raw).save(p, "PNG")
+                pages.append(ScannedPage(p, 300))
+
+            pdf_orig = export_pages_pdf(pages, tdir / "orig.pdf", pdf_preset="original")
+            pdf_bal = export_pages_pdf(pages, tdir / "balanced.pdf", pdf_preset="balanced")
+            pdf_cmp = export_pages_pdf(pages, tdir / "compact.pdf", pdf_preset="compact", max_size_mb=2.0)
+
+            self.assertGreater(pdf_orig.stat().st_size, pdf_bal.stat().st_size)
+            self.assertLessEqual(pdf_cmp.stat().st_size, 2 * 1024 * 1024)
+
+    def test_format_file_size(self) -> None:
+        init_language("en")
+        self.assertEqual(format_file_size(450 * 1024), "450 KB")
+        self.assertEqual(format_file_size(1536 * 1024), "1.50 MB")
+        init_language("fr")
+        self.assertEqual(format_file_size(1536 * 1024), "1.50 Mo")
+
+
+class TestMcpServer(unittest.TestCase):
+    def test_stdio_lifecycle_and_errors(self) -> None:
+        srv = BrotherMcpServer(read_only=False, max_copies=5)
+        stream_in = io.StringIO(
+            "\n".join(
+                [
+                    json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}),
+                    json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+                    json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"}),
+                    json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}),
+                    json.dumps({"jsonrpc": "2.0", "id": 4, "method": "unknown/method"}),
+                    "{not-valid-json",
+                ]
+            )
+            + "\n"
+        )
+        stream_out = io.StringIO()
+        self.assertEqual(srv.serve_stdio(stream_in, stream_out), 0)
+
+        lines = [json.loads(line) for line in stream_out.getvalue().splitlines() if line.strip()]
+        # Notification produces no output -> 5 responses total
+        self.assertEqual(len(lines), 5)
+        self.assertEqual(lines[0]["result"]["protocolVersion"], "2025-03-26")
+        self.assertEqual(lines[0]["result"]["serverInfo"]["name"], "brother-center")
+        self.assertEqual(lines[1]["result"], {})
+        tool_names = {t["name"] for t in lines[2]["result"]["tools"]}
+        self.assertEqual(len(tool_names), 10)
+        self.assertIn("scan_document", tool_names)
+        self.assertIn("print_file", tool_names)
+        self.assertEqual(lines[3]["error"]["code"], -32601)
+        self.assertEqual(lines[4]["error"]["code"], -32700)
+
+    def test_read_only_mode_hides_and_blocks_write_tools(self) -> None:
+        srv = BrotherMcpServer(read_only=True)
+        names = {t["name"] for t in srv.visible_tools()}
+        self.assertEqual(
+            names,
+            {
+                "list_printers",
+                "list_scanners",
+                "get_printer_status",
+                "get_maintenance_info",
+                "get_printer_capabilities",
+                "list_print_jobs",
+            },
+        )
+        resp = srv.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "tools/call",
+                "params": {"name": "print_file", "arguments": {"file_path": "/tmp/foo.pdf"}},
+            }
+        )
+        assert resp is not None
+        self.assertTrue(resp["result"]["isError"])
+        self.assertIn("--read-only", resp["result"]["content"][0]["text"])
+
+    def test_print_file_guardrails_and_dry_run(self) -> None:
+        srv = BrotherMcpServer(read_only=False, max_copies=5)
+        with tempfile.TemporaryDirectory(prefix="bc-mcp-") as tmp:
+            doc = Path(tmp) / "test.pdf"
+            doc.write_bytes(b"%PDF-1.4\nhello")
+
+            # Exceeding max_copies must fail safely
+            bad_resp = srv.handle_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 10,
+                    "method": "tools/call",
+                    "params": {"name": "print_file", "arguments": {"file_path": str(doc), "copies": 12}},
+                }
+            )
+            assert bad_resp is not None
+            self.assertTrue(bad_resp["result"]["isError"])
+            self.assertIn("max 5", bad_resp["result"]["content"][0]["text"].replace("between 1 and 5", "max 5"))
+
+            # dry_run validates and formats CUPS options without printing
+            with patch.object(srv, "_resolve_printer", return_value=("Brother_Demo", "192.0.2.46")):
+                ok_resp = srv.handle_message(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 11,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "print_file",
+                            "arguments": {
+                                "file_path": str(doc),
+                                "copies": 2,
+                                "color_mode": "monochrome",
+                                "sides": "two-sided-long-edge",
+                                "media": "A4",
+                                "dry_run": True,
+                            },
+                        },
+                    }
+                )
+            assert ok_resp is not None
+            self.assertFalse(ok_resp["result"]["isError"])
+            payload = json.loads(ok_resp["result"]["content"][0]["text"])
+            self.assertTrue(payload["dry_run"])
+            self.assertFalse(payload["printed"])
+            self.assertEqual(payload["cups_options"]["copies"], "2")
+            self.assertEqual(payload["cups_options"]["media"], "iso_a4_210x297mm")
+            self.assertEqual(payload["cups_options"]["ColorModel"], "Gray")
+
+    def test_scan_document_dry_run_and_config_snippet(self) -> None:
+        srv = BrotherMcpServer(read_only=False)
+        demo_scanner = DiscoveredScanner(
+            device="airscan:escl:Brother DCP-L3560CDW series:http://192.0.2.46:80/eSCL/",
+            label="Brother DCP-L3560CDW series (AirScan / eSCL)",
+            backend="airscan",
+            ip="192.0.2.46",
+        )
+        with patch.object(srv, "_resolve_scanner", return_value=(demo_scanner, "192.0.2.46")):
+            resp = srv.handle_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 12,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "scan_document",
+                        "arguments": {
+                            "output_path": "/tmp/demo_scan.pdf",
+                            "pdf_preset": "compact",
+                            "clean_document": True,
+                            "dry_run": True,
+                        },
+                    },
+                }
+            )
+        assert resp is not None
+        self.assertFalse(resp["result"]["isError"])
+        payload = json.loads(resp["result"]["content"][0]["text"])
+        self.assertTrue(payload["dry_run"])
+        self.assertEqual(payload["pdf_preset"], "compact")
+        self.assertTrue(payload["clean_document"])
+        self.assertEqual(payload["scanner"]["device"], demo_scanner.device)
+
+        snippet = json.loads(mcp_client_config_snippet(read_only=True))
+        self.assertEqual(snippet["mcpServers"]["brother-center"]["command"], "brother-center-mcp")
+        self.assertEqual(snippet["mcpServers"]["brother-center"]["args"], ["--read-only"])
 
 
 if __name__ == "__main__":

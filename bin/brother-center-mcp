@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""Brother Center MCP Server launcher (stdio JSON-RPC 2.0 for AI agents)."""
+
+import os
+import sys
+
+LOCAL_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CANDIDATES = (
+    LOCAL_ROOT,
+    "/usr/share/brother-center",  # Fedora / RPM noarch install path
+    "/usr/lib/brother-center",    # Debian / Ubuntu .deb install path
+)
+
+for candidate in CANDIDATES:
+    if os.path.isdir(os.path.join(candidate, "brother_center")):
+        if candidate not in sys.path:
+            sys.path.insert(0, candidate)
+        break
+
+from brother_center.mcp_server import main
+
+if __name__ == "__main__":
+    raise SystemExit(main())

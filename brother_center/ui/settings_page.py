@@ -10,10 +10,11 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gio, GLib, Gtk
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 from brother_center.discovery import DiscoveredPrinter, DiscoveredScanner
 from brother_center.i18n import available_languages, detect_system_language, tr
+from brother_center.mcp_server import mcp_client_config_snippet
 from brother_center.scanner import ocr_backend_available
 from brother_center.ui.print_page import _SegmentedButtons
 
@@ -41,12 +42,14 @@ class SettingsPage(Gtk.Box):
         on_save: Callable[[dict[str, Any]], None],
         on_rediscover: Callable[[], None],
         on_theme_changed: Optional[Callable[[str], None]] = None,
+        on_toast: Optional[Callable[[str], None]] = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self._config = dict(config)
         self._on_save = on_save
         self._on_rediscover = on_rediscover
         self._on_theme_changed = on_theme_changed
+        self._on_toast = on_toast
         self._printers: list[DiscoveredPrinter] = []
         self._scanners: list[DiscoveredScanner] = []
 
@@ -173,6 +176,16 @@ class SettingsPage(Gtk.Box):
             row.add_suffix(ico)
             diag_group.add(row)
 
+        mcp_row = Adw.ActionRow()
+        mcp_row.set_use_markup(False)
+        mcp_row.set_title(tr("settings.diag_mcp"))
+        mcp_row.set_subtitle(tr("settings.diag_mcp_sub"))
+        btn_copy_mcp = Gtk.Button(label=tr("settings.btn_copy_mcp"))
+        btn_copy_mcp.set_valign(Gtk.Align.CENTER)
+        btn_copy_mcp.connect("clicked", self._on_copy_mcp_config)
+        mcp_row.add_suffix(btn_copy_mcp)
+        diag_group.add(mcp_row)
+
         right.append(diag_group)
 
         self.append(scroll)
@@ -251,6 +264,13 @@ class SettingsPage(Gtk.Box):
         if folder and folder.get_path():
             self._save_dir_row.set_subtitle(folder.get_path())
 
+    def _on_copy_mcp_config(self, _btn: Gtk.Button) -> None:
+        display = Gdk.Display.get_default()
+        if display is not None:
+            display.get_clipboard().set(mcp_client_config_snippet())
+            if self._on_toast:
+                self._on_toast(tr("settings.toast_mcp_copied"))
+
     def _on_theme_selected(self, idx: int) -> None:
         if 0 <= idx < len(THEME_KEYS):
             scheme = THEME_KEYS[idx][1]
@@ -258,7 +278,10 @@ class SettingsPage(Gtk.Box):
             if self._on_theme_changed:
                 self._on_theme_changed(scheme)
 
-    def _handle_save(self, _btn: Gtk.Button) -> None:
+    def trigger_save(self) -> None:
+        self._handle_save(None)
+
+    def _handle_save(self, _btn: Optional[Gtk.Button]) -> None:
         p_sel = self._combo_printer.get_selected()
         printer_name = self._printers[p_sel - 1].name if 0 < p_sel <= len(self._printers) else ""
 

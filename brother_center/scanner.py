@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import shutil
 import subprocess
 import tempfile
@@ -9,7 +10,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Optional
 
-from PIL import Image, ImageEnhance
+from PIL import Image, ImageEnhance, ImageOps
 
 from brother_center.i18n import tr
 
@@ -39,6 +40,8 @@ class ScannedPage:
     path: Path
     dpi: int
     rotation: int = 0               # 0, 90, 180, 270
+    enhanced: bool = False
+    backup_path: Optional[Path] = None
 
 
 class ScanCancelledError(Exception):
@@ -237,6 +240,9 @@ def rotate_page_image(page: ScannedPage, delta_degrees: int) -> None:
     with Image.open(page.path) as img:
         rotated = img.rotate(-delta_degrees, expand=True)
         rotated.save(page.path, "PNG")
+    if page.backup_path and page.backup_path.is_file():
+        with Image.open(page.backup_path) as raw:
+            raw.rotate(-delta_degrees, expand=True).save(page.backup_path, "PNG")
     page.rotation = (page.rotation + delta_degrees) % 360
 
 
@@ -251,6 +257,65 @@ def crop_page_image(page: ScannedPage, x0: float, y0: float, x1: float, y1: floa
         box = (int(left_f * w), int(top_f * h), int(right_f * w), int(bottom_f * h))
         cropped = img.crop(box)
         cropped.save(page.path, "PNG")
+    if page.backup_path and page.backup_path.is_file():
+        with Image.open(page.backup_path) as raw:
+            rw, rh = raw.size
+            rbox = (int(left_f * rw), int(top_f * rh), int(right_f * rw), int(bottom_f * rh))
+            raw.crop(rbox).save(page.backup_path, "PNG")
+
+
+_CLEAN_DOC_LUT = [
+    255 if v >= 228 else (max(0, int(v * 0.78)) if v <= 28 else int(22 + (v - 28) * (233.0 / 200.0)))
+    for v in range(256)
+]
+
+
+def toggle_clean_document(page: ScannedPage) -> bool:
+    """Bascule le filtre « Document net » (blanchiment du fond + netteté texte, réversible)."""
+    if page.enhanced:
+        if page.backup_path and page.backup_path.is_file():
+            shutil.copy2(page.backup_path, page.path)
+        page.enhanced = False
+        return False
+
+    backup = page.backup_path or page.path.with_name(f"{page.path.stem}.orig.png")
+    if not backup.is_file():
+        shutil.copy2(page.path, backup)
+    page.backup_path = backup
+
+    with Image.open(backup) as src:
+        rgb = src.convert("RGB")
+        enhanced = ImageOps.autocontrast(rgb, cutoff=(1, 3), preserve_tone=True)
+        enhanced = enhanced.point(_CLEAN_DOC_LUT * 3)
+        enhanced = ImageEnhance.Sharpness(enhanced).enhance(1.35)
+        enhanced.save(page.path, "PNG")
+
+    page.enhanced = True
+    return True
+
+
+def interleave_duplex_pages(
+    fronts: list[ScannedPage],
+    backs: list[ScannedPage],
+    reverse_backs: bool = True,
+) -> list[ScannedPage]:
+    """Assemble des pages recto (1, 3, 5...) et verso (6, 4, 2... ou 2, 4, 6...) dans l'ordre naturel."""
+    ordered_backs = list(reversed(backs)) if reverse_backs else list(backs)
+    result: list[ScannedPage] = []
+    max_len = max(len(fronts), len(ordered_backs))
+    for i in range(max_len):
+        if i < len(fronts):
+            result.append(fronts[i])
+        if i < len(ordered_backs):
+            result.append(ordered_backs[i])
+    return result
+
+
+def format_file_size(num_bytes: int) -> str:
+    """Formate une taille de fichier en Ko ou Mo."""
+    if num_bytes >= 1024 * 1024:
+        return f"{num_bytes / (1024 * 1024):.2f} {tr('unit.mb')}"
+    return f"{max(1, round(num_bytes / 1024))} {tr('unit.kb')}"
 
 
 def compose_id_card_pdf(page_front: ScannedPage, page_back: ScannedPage, destination: Path) -> Path:
@@ -291,21 +356,93 @@ def ocr_backend_available() -> Optional[str]:
     return None
 
 
-def export_pages_pdf(pages: list[ScannedPage], destination: Path, enable_ocr: bool = False, ui_lang: str = "en") -> Path:
-    """Export all scanned pages into a single PDF (with optional OCR if installed)."""
-    if not pages:
-        raise ValueError(tr("scan.err_no_pages"))
+def _save_pdf_with_profile(
+    pages: list[ScannedPage],
+    destination: Path,
+    max_dpi: Optional[int],
+    quality: int,
+) -> int:
+    """Construit un PDF multi-pages avec redimensionnement optionnel et renvoie sa taille en octets."""
     images: list[Image.Image] = []
+    effective_dpi = float(pages[0].dpi or 300)
     try:
-        for page in pages:
-            with Image.open(page.path) as im:
-                images.append(im.convert("RGB"))
+        for idx, page in enumerate(pages):
+            src_dpi = float(page.dpi or 300)
+            with Image.open(page.path) as raw:
+                im = raw.convert("RGB")
+                page_dpi = src_dpi
+                if max_dpi is not None and src_dpi > max_dpi:
+                    scale = max_dpi / src_dpi
+                    new_w = max(1, int(round(im.width * scale)))
+                    new_h = max(1, int(round(im.height * scale)))
+                    im = im.resize((new_w, new_h), Image.Resampling.LANCZOS)
+                    page_dpi = float(max_dpi)
+                if idx == 0:
+                    effective_dpi = page_dpi
+                # Ré-encode en JPEG dans un tampon mémoire pour garantir un flux DCTDecode contrôlé
+                buf = io.BytesIO()
+                im.save(buf, "JPEG", quality=quality, optimize=True)
+                buf.seek(0)
+                j_im = Image.open(buf)
+                j_im.load()
+                images.append(j_im)
         first, rest = images[0], images[1:]
-        dpi = float(pages[0].dpi or 300)
-        first.save(str(destination), "PDF", resolution=dpi, save_all=True, append_images=rest)
+        first.save(
+            str(destination),
+            "PDF",
+            resolution=effective_dpi,
+            quality=quality,
+            save_all=True,
+            append_images=rest,
+        )
     finally:
         for im in images:
             im.close()
+    return destination.stat().st_size
+
+
+# Paliers progressifs (DPI max, qualité JPEG) pour tenir sous 2 Mo avec la meilleure netteté possible
+_COMPACT_PDF_TIERS: tuple[tuple[int, int], ...] = (
+    (180, 76),
+    (150, 70),
+    (150, 58),
+    (125, 52),
+    (100, 46),
+    (90, 38),
+    (75, 32),
+)
+
+
+def export_pages_pdf(
+    pages: list[ScannedPage],
+    destination: Path,
+    enable_ocr: bool = False,
+    ui_lang: str = "en",
+    pdf_preset: str = "original",
+    max_size_mb: float = 2.0,
+) -> Path:
+    """Export all scanned pages into a single PDF.
+
+    ``pdf_preset``:
+      - ``"original"``: full resolution, JPEG quality 92
+      - ``"balanced"``: capped at 200 DPI, JPEG quality 80
+      - ``"compact"``: adaptive compression targeting strictly under ``max_size_mb`` MB (default 2 MB)
+    """
+    if not pages:
+        raise ValueError(tr("scan.err_no_pages"))
+
+    preset = (pdf_preset or "original").lower()
+    if preset == "balanced":
+        _save_pdf_with_profile(pages, destination, max_dpi=200, quality=80)
+    elif preset == "compact":
+        # Marge de sécurité (97 %) pour passer sous les limites strictes des portails administratifs
+        target_bytes = int(max(0.25, max_size_mb) * 1024 * 1024 * 0.97)
+        for max_dpi, quality in _COMPACT_PDF_TIERS:
+            size = _save_pdf_with_profile(pages, destination, max_dpi=max_dpi, quality=quality)
+            if size <= target_bytes:
+                break
+    else:
+        _save_pdf_with_profile(pages, destination, max_dpi=None, quality=92)
 
     if enable_ocr:
         backend = ocr_backend_available()

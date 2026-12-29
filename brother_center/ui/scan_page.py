@@ -32,8 +32,11 @@ from brother_center.scanner import (
     crop_page_image,
     export_pages_images,
     export_pages_pdf,
+    format_file_size,
+    interleave_duplex_pages,
     ocr_backend_available,
     rotate_page_image,
+    toggle_clean_document,
 )
 from brother_center.ui.print_page import _SegmentedButtons
 
@@ -41,6 +44,7 @@ from brother_center.ui.print_page import _SegmentedButtons
 SOURCE_KEYS = [
     ("scan.source_short_flatbed", "flatbed", "scan.source_flatbed"),
     ("scan.source_short_adf", "adf", "scan.source_adf"),
+    ("scan.source_short_duplex", "adf_duplex", "scan.source_duplex"),
 ]
 
 MODE_KEYS = [
@@ -241,6 +245,196 @@ class PhotocopyDialog(Adw.Window):
         self._on_confirm(copies, color, sides, id_card)
 
 
+class ManualDuplexDialog(Adw.Window):
+    """Guided step 2/2 modal dialog for manual two-sided scanning on simplex ADF scanners."""
+
+    def __init__(
+        self,
+        parent: Optional[Gtk.Window],
+        front_count: int,
+        on_scan_backs: Callable[[bool], None],
+        on_keep_fronts: Callable[[], None],
+    ) -> None:
+        super().__init__(transient_for=parent, modal=True, title=tr("scan.duplex_title"))
+        self.set_default_size(470, -1)
+        self._on_scan_backs = on_scan_backs
+        self._on_keep_fronts = on_keep_fronts
+        self._handled = False
+
+        tv = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        tv.add_top_bar(header)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        box.set_margin_top(14)
+        box.set_margin_bottom(16)
+        box.set_margin_start(16)
+        box.set_margin_end(16)
+
+        hero = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        ico = Gtk.Image.new_from_icon_name("object-flip-horizontal-symbolic")
+        ico.set_pixel_size(36)
+        ico.add_css_class("accent")
+        hero.append(ico)
+
+        text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        title_lbl = Gtk.Label(label=tr("scan.duplex_fronts_done", count=front_count), xalign=0)
+        title_lbl.add_css_class("title-3")
+        desc_lbl = Gtk.Label(label=tr("scan.duplex_instructions"), xalign=0)
+        desc_lbl.set_wrap(True)
+        desc_lbl.add_css_class("dim-label")
+        text_box.append(title_lbl)
+        text_box.append(desc_lbl)
+        hero.append(text_box)
+        box.append(hero)
+
+        group = Adw.PreferencesGroup()
+        self._switch_reverse = Adw.SwitchRow()
+        self._switch_reverse.set_use_markup(False)
+        self._switch_reverse.set_title(tr("scan.duplex_reverse"))
+        self._switch_reverse.set_subtitle(tr("scan.duplex_reverse_sub"))
+        self._switch_reverse.set_active(True)
+        group.add(self._switch_reverse)
+        box.append(group)
+
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        footer.add_css_class("action-footer")
+        btn_keep = Gtk.Button(label=tr("scan.duplex_keep_fronts"))
+        btn_keep.connect("clicked", self._handle_keep)
+        spacer = Gtk.Box()
+        spacer.set_hexpand(True)
+        btn_go = Gtk.Button(label=tr("scan.duplex_scan_backs"))
+        btn_go.add_css_class("suggested-action")
+        btn_go.add_css_class("pill")
+        btn_go.connect("clicked", self._handle_scan_backs)
+        footer.append(btn_keep)
+        footer.append(spacer)
+        footer.append(btn_go)
+
+        root_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        root_box.append(box)
+        root_box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        root_box.append(footer)
+
+        tv.set_content(root_box)
+        self.set_content(tv)
+        self.connect("close-request", self._on_close_request)
+
+    def _handle_keep(self, _btn: Gtk.Button) -> None:
+        self._handled = True
+        self.close()
+        self._on_keep_fronts()
+
+    def _handle_scan_backs(self, _btn: Gtk.Button) -> None:
+        self._handled = True
+        reverse_backs = bool(self._switch_reverse.get_active())
+        self.close()
+        self._on_scan_backs(reverse_backs)
+
+    def _on_close_request(self, _win: Gtk.Window) -> bool:
+        if not self._handled:
+            self._handled = True
+            self._on_keep_fronts()
+        return False
+
+
+class PdfExportDialog(Adw.Window):
+    """PDF export options dialog: Balanced, Compact (< 2 MB), or Original quality + optional OCR."""
+
+    PRESETS = [
+        ("balanced", "scan.pdf_preset_balanced", "scan.pdf_preset_balanced_sub"),
+        ("compact", "scan.pdf_preset_compact", "scan.pdf_preset_compact_sub"),
+        ("original", "scan.pdf_preset_original", "scan.pdf_preset_original_sub"),
+    ]
+
+    def __init__(
+        self,
+        parent: Optional[Gtk.Window],
+        default_preset: str,
+        default_ocr: bool,
+        ocr_tool: Optional[str],
+        on_confirm: Callable[[str, bool], None],
+    ) -> None:
+        super().__init__(transient_for=parent, modal=True, title=tr("scan.pdf_dialog_title"))
+        self.set_default_size(460, -1)
+        self._on_confirm = on_confirm
+        self._radios: list[tuple[str, Gtk.CheckButton]] = []
+
+        tv = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        tv.add_top_bar(header)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.set_margin_top(12)
+        box.set_margin_bottom(16)
+        box.set_margin_start(16)
+        box.set_margin_end(16)
+
+        group = Adw.PreferencesGroup(title=tr("scan.pdf_quality_group"))
+        first_radio: Optional[Gtk.CheckButton] = None
+        for code, title_k, sub_k in self.PRESETS:
+            row = Adw.ActionRow()
+            row.set_use_markup(False)
+            row.set_title(tr(title_k))
+            row.set_subtitle(tr(sub_k))
+            radio = Gtk.CheckButton()
+            radio.set_valign(Gtk.Align.CENTER)
+            if first_radio is None:
+                first_radio = radio
+            else:
+                radio.set_group(first_radio)
+            if code == default_preset:
+                radio.set_active(True)
+            row.add_prefix(radio)
+            row.set_activatable_widget(radio)
+            group.add(row)
+            self._radios.append((code, radio))
+
+        if not any(r.get_active() for _, r in self._radios) and self._radios:
+            self._radios[0][1].set_active(True)
+
+        box.append(group)
+
+        self._switch_ocr = Adw.SwitchRow()
+        self._switch_ocr.set_use_markup(False)
+        self._switch_ocr.set_title(tr("scan.ocr_switch"))
+        self._switch_ocr.set_subtitle(tr("scan.ocr_subtitle", tool=ocr_tool or ""))
+        self._switch_ocr.set_active(default_ocr)
+        if ocr_tool:
+            ocr_group = Adw.PreferencesGroup()
+            ocr_group.add(self._switch_ocr)
+            box.append(ocr_group)
+        self._has_ocr = bool(ocr_tool)
+
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        footer.add_css_class("action-footer")
+        btn_cancel = Gtk.Button(label=tr("scan.crop_cancel"))
+        btn_cancel.connect("clicked", lambda _b: self.close())
+        spacer = Gtk.Box()
+        spacer.set_hexpand(True)
+        btn_go = Gtk.Button(label=tr("scan.pdf_choose_file"))
+        btn_go.add_css_class("suggested-action")
+        btn_go.add_css_class("pill")
+        btn_go.connect("clicked", self._handle_go)
+        footer.append(btn_cancel)
+        footer.append(spacer)
+        footer.append(btn_go)
+
+        root_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        root_box.append(box)
+        root_box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        root_box.append(footer)
+
+        tv.set_content(root_box)
+        self.set_content(tv)
+
+    def _handle_go(self, _btn: Gtk.Button) -> None:
+        preset = next((code for code, r in self._radios if r.get_active()), "balanced")
+        use_ocr = bool(self._has_ocr and self._switch_ocr.get_active())
+        self.close()
+        self._on_confirm(preset, use_ocr)
+
+
 class ScanPage(Gtk.Box):
     """2-column scanning workspace with pinned Scan/Export footers, zoom, and multi-page thumbnail strip."""
 
@@ -249,7 +443,7 @@ class ScanPage(Gtk.Box):
         get_printer_name: Callable[[], str],
         get_default_save_dir: Callable[[], str],
         on_rediscover_scanners: Callable[[], None],
-        on_toast: Callable[[str], None],
+        on_toast: Callable[..., None],
         get_printer_ip: Optional[Callable[[], Optional[str]]] = None,
         on_scanners_refreshed: Optional[Callable[[list[DiscoveredScanner], str], None]] = None,
         on_error: Optional[Callable[[str], None]] = None,
@@ -268,6 +462,9 @@ class ScanPage(Gtk.Box):
         self._profiles: list[dict[str, Any]] = [dict(p) for p in (profiles or [])]
         self._capabilities = PrinterCapabilities()
         self._applying_profile = False
+        self._syncing_clean_btn = False
+        self._last_pdf_preset: str = "balanced"
+        self._pending_pdf_opts: tuple[str, bool] = ("balanced", False)
 
         self._controller = ScannerController()
         self._scanners: list[DiscoveredScanner] = []
@@ -487,6 +684,10 @@ class ScanPage(Gtk.Box):
         spacer = Gtk.Box()
         spacer.set_hexpand(True)
 
+        self._btn_clean = Gtk.ToggleButton(label=tr("scan.clean_btn"))
+        self._btn_clean.set_tooltip_text(tr("scan.clean_tooltip"))
+        self._btn_clean.connect("toggled", self._on_toggle_clean_doc)
+
         self._btn_crop = Gtk.Button(label=tr("scan.crop_btn"))
         self._btn_crop.connect("clicked", self._on_open_crop)
 
@@ -499,11 +700,17 @@ class ScanPage(Gtk.Box):
         rot_group.append(self._btn_rot_l)
         rot_group.append(self._btn_rot_r)
 
+        self._btn_copy_clip = Gtk.Button(icon_name="edit-copy-symbolic", tooltip_text=tr("scan.copy_clip_tooltip"))
+        self._btn_copy_clip.connect("clicked", lambda _b: self.copy_current_page_to_clipboard())
+
         self._btn_del_page = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text=tr("scan.delete_page"))
         self._btn_del_page.add_css_class("destructive-action")
         self._btn_del_page.connect("clicked", self._on_delete_page)
 
-        self._btn_clear_all = Gtk.Button(label=tr("scan.clear_all"))
+        self._btn_clear_all = Gtk.Button(
+            icon_name="edit-clear-all-symbolic",
+            tooltip_text=tr("scan.clear_all"),
+        )
         self._btn_clear_all.connect("clicked", self._on_clear_all)
 
         for w in (
@@ -511,8 +718,10 @@ class ScanPage(Gtk.Box):
             self._page_lbl,
             zoom_group,
             spacer,
+            self._btn_clean,
             self._btn_crop,
             rot_group,
+            self._btn_copy_clip,
             self._btn_del_page,
             self._btn_clear_all,
         ):
@@ -645,7 +854,7 @@ class ScanPage(Gtk.Box):
         pdf_box.append(Gtk.Image.new_from_icon_name("document-save-symbolic"))
         pdf_box.append(Gtk.Label(label=tr("scan.btn_save_pdf")))
         self._btn_save_pdf.set_child(pdf_box)
-        self._btn_save_pdf.connect("clicked", lambda _b: self._open_save_dialog("PDF"))
+        self._btn_save_pdf.connect("clicked", lambda _b: self.trigger_save_pdf())
 
         export_footer.append(self._btn_copy)
         export_footer.append(img_export_group)
@@ -836,16 +1045,22 @@ class ScanPage(Gtk.Box):
             return self._scanners[idx]
         return self._scanners[0]
 
-    def _on_start_scan(self, _btn: Gtk.Button) -> None:
+    def _on_start_scan(self, _btn: Optional[Gtk.Button] = None) -> None:
+        if self._scanning:
+            return
         scanner = self._current_scanner()
         if scanner is None:
             self._on_error(tr("scan.toast_no_scanner"))
             return
 
+        selected_source = SOURCE_KEYS[self._seg_source.get_selected()][1]
+        is_manual_duplex = selected_source == "adf_duplex"
+        scan_source = "adf" if is_manual_duplex else selected_source
+
         opts = ScanOptions(
             device=scanner.device,
             backend=scanner.backend,
-            source=SOURCE_KEYS[self._seg_source.get_selected()][1],
+            source=scan_source,
             mode=MODE_KEYS[self._seg_mode.get_selected()][1],
             dpi=DPI_KEYS[self._seg_dpi.get_selected()][1],
             page_format=FORMAT_VALUES[self._combo_format.get_selected()],
@@ -853,41 +1068,28 @@ class ScanPage(Gtk.Box):
             contrast=int(self._spin_contrast.get_value()),
         )
 
-        self._scanning = True
-        self._btn_scan.set_visible(False)
-        self._btn_cancel.set_visible(True)
-        self._scan_status_box.set_visible(True)
-        self._scan_spinner.start()
-        self._scan_status_lbl.set_text(tr("scan.status_connecting"))
+        self._begin_scan_ui(tr("scan.status_duplex_fronts") if is_manual_duplex else tr("scan.status_connecting"))
 
         def on_status(msg: str) -> None:
-            GLib.idle_add(self._scan_status_lbl.set_text, msg)
-
-        def resolve_fallback(failed_device: str) -> Optional[tuple[str, str]]:
-            ip_hint = self._get_printer_ip() if self._get_printer_ip else None
-            fresh = list_scanners(use_full_probe=True, printer_ip=ip_hint)
-            replacement = pick_fallback_scanner(failed_device, fresh)
-            if replacement is None:
-                return None
-            if self._on_scanners_refreshed:
-                GLib.idle_add(self._on_scanners_refreshed, fresh, replacement.device)
-            else:
-                GLib.idle_add(self.set_scanners, fresh, replacement.device)
-            return replacement.device, replacement.backend
+            label = tr("scan.status_duplex_fronts") if is_manual_duplex and msg == tr("scan.status_adf") else msg
+            GLib.idle_add(self._scan_status_lbl.set_text, label)
 
         def worker() -> None:
             try:
                 new_pages = self._controller.scan(
                     opts,
                     on_status=on_status,
-                    resolve_fallback=resolve_fallback,
+                    resolve_fallback=self._resolve_scanner_fallback,
                 )
 
                 def on_ok() -> None:
                     self._finish_scan_ui()
-                    self._pages.extend(new_pages)
-                    self._select_page(len(self._pages) - 1)
-                    self._on_toast(tr("scan.toast_done", count=len(new_pages)))
+                    if is_manual_duplex:
+                        self._prompt_duplex_backs(new_pages, opts)
+                    else:
+                        self._pages.extend(new_pages)
+                        self._select_page(len(self._pages) - 1)
+                        self._on_toast(tr("scan.toast_done", count=len(new_pages)))
 
                 GLib.idle_add(on_ok)
             except ScanCancelledError:
@@ -906,6 +1108,170 @@ class ScanPage(Gtk.Box):
                 GLib.idle_add(on_err)
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _resolve_scanner_fallback(self, failed_device: str) -> Optional[tuple[str, str]]:
+        ip_hint = self._get_printer_ip() if self._get_printer_ip else None
+        fresh = list_scanners(use_full_probe=True, printer_ip=ip_hint)
+        replacement = pick_fallback_scanner(failed_device, fresh)
+        if replacement is None:
+            return None
+        if self._on_scanners_refreshed:
+            GLib.idle_add(self._on_scanners_refreshed, fresh, replacement.device)
+        else:
+            GLib.idle_add(self.set_scanners, fresh, replacement.device)
+        return replacement.device, replacement.backend
+
+    def _begin_scan_ui(self, status_text: str) -> None:
+        self._scanning = True
+        self._btn_scan.set_visible(False)
+        self._btn_cancel.set_visible(True)
+        self._scan_status_box.set_visible(True)
+        self._scan_spinner.start()
+        self._scan_status_lbl.set_text(status_text)
+
+    def _prompt_duplex_backs(self, fronts: list[ScannedPage], opts: ScanOptions) -> None:
+        root = self.get_root()
+        parent = root if isinstance(root, Gtk.Window) else None
+
+        def keep_fronts() -> None:
+            start_idx = len(self._pages)
+            self._pages.extend(fronts)
+            self._select_page(start_idx)
+            self._on_toast(tr("scan.toast_duplex_fronts_kept", count=len(fronts)))
+
+        def scan_backs(reverse_backs: bool) -> None:
+            # Refresh opts.device in case fallback updated the active scanner during Pass 1
+            active_scanner = self._current_scanner()
+            back_opts = ScanOptions(
+                device=active_scanner.device if active_scanner else opts.device,
+                backend=active_scanner.backend if active_scanner else opts.backend,
+                source="adf",
+                mode=opts.mode,
+                dpi=opts.dpi,
+                page_format=opts.page_format,
+                brightness=opts.brightness,
+                contrast=opts.contrast,
+            )
+            self._begin_scan_ui(tr("scan.status_duplex_backs"))
+
+            def on_status(msg: str) -> None:
+                label = tr("scan.status_duplex_backs") if msg == tr("scan.status_adf") else msg
+                GLib.idle_add(self._scan_status_lbl.set_text, label)
+
+            def worker() -> None:
+                try:
+                    backs = self._controller.scan(
+                        back_opts,
+                        on_status=on_status,
+                        resolve_fallback=self._resolve_scanner_fallback,
+                    )
+                    assembled = interleave_duplex_pages(fronts, backs, reverse_backs=reverse_backs)
+
+                    def on_ok() -> None:
+                        self._finish_scan_ui()
+                        start_idx = len(self._pages)
+                        self._pages.extend(assembled)
+                        self._select_page(start_idx)
+                        self._on_toast(tr("scan.toast_duplex_done", count=len(assembled)))
+
+                    GLib.idle_add(on_ok)
+                except ScanCancelledError:
+                    def on_cancelled() -> None:
+                        self._finish_scan_ui()
+                        keep_fronts()
+
+                    GLib.idle_add(on_cancelled)
+                except Exception as exc:
+                    err_msg = str(exc)
+
+                    def on_err() -> None:
+                        self._finish_scan_ui()
+                        # Preserve Pass 1 front pages so user work is never lost
+                        start_idx = len(self._pages)
+                        self._pages.extend(fronts)
+                        self._select_page(start_idx)
+                        self._on_error(tr("scan.toast_error", error=err_msg))
+
+                    GLib.idle_add(on_err)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        dlg = ManualDuplexDialog(parent, len(fronts), on_scan_backs=scan_backs, on_keep_fronts=keep_fronts)
+        dlg.present()
+
+    def trigger_scan(self) -> None:
+        if not self._scanning and self._scanners:
+            self._on_start_scan()
+
+    def trigger_save_pdf(self) -> None:
+        if not self._pages:
+            return
+        root = self.get_root()
+        parent = root if isinstance(root, Gtk.Window) else None
+        ocr_tool = ocr_backend_available()
+        default_ocr = bool(self._switch_ocr.get_visible() and self._switch_ocr.get_active())
+
+        def on_confirm(preset: str, use_ocr: bool) -> None:
+            self._last_pdf_preset = preset
+            self._pending_pdf_opts = (preset, use_ocr)
+            if self._switch_ocr.get_visible():
+                self._switch_ocr.set_active(use_ocr)
+            self._open_save_dialog("PDF")
+
+        dlg = PdfExportDialog(
+            parent=parent,
+            default_preset=self._last_pdf_preset,
+            default_ocr=default_ocr,
+            ocr_tool=ocr_tool,
+            on_confirm=on_confirm,
+        )
+        dlg.present()
+
+    def trigger_photocopy(self) -> None:
+        if self._pages:
+            self._on_photocopy(self._btn_copy)
+
+    def zoom_in(self) -> None:
+        if self._pages:
+            self._step_zoom(1)
+
+    def zoom_out(self) -> None:
+        if self._pages:
+            self._step_zoom(-1)
+
+    def zoom_fit(self) -> None:
+        if self._pages:
+            self._set_zoom(0.0)
+
+    def copy_current_page_to_clipboard(self) -> None:
+        if not (0 <= self._current_index < len(self._pages)):
+            return
+        page = self._pages[self._current_index]
+        display = Gdk.Display.get_default()
+        if display is None:
+            return
+        try:
+            tex = Gdk.Texture.new_from_filename(str(page.path))
+            display.get_clipboard().set_texture(tex)
+            self._on_toast(tr("scan.toast_copied_clipboard"))
+        except Exception as exc:
+            self._on_error(str(exc))
+
+    def _on_toggle_clean_doc(self, btn: Gtk.ToggleButton) -> None:
+        if self._syncing_clean_btn:
+            return
+        if not (0 <= self._current_index < len(self._pages)):
+            return
+        page = self._pages[self._current_index]
+        try:
+            applied = toggle_clean_document(page)
+            self._update_page_ui()
+            self._on_toast(tr("scan.clean_applied") if applied else tr("scan.clean_reverted"))
+        except Exception as exc:
+            self._syncing_clean_btn = True
+            btn.set_active(page.enhanced)
+            self._syncing_clean_btn = False
+            self._on_error(tr("scan.clean_error", error=exc))
 
     def _finish_scan_ui(self) -> None:
         self._scanning = False
@@ -1027,15 +1393,21 @@ class ScanPage(Gtk.Box):
         self._btn_zoom_out.set_sensitive(has_pages)
         self._btn_zoom_fit.set_sensitive(has_pages)
         self._btn_zoom_in.set_sensitive(has_pages)
+        self._btn_clean.set_sensitive(has_pages)
         self._btn_crop.set_sensitive(has_pages)
         self._btn_rot_l.set_sensitive(has_pages)
         self._btn_rot_r.set_sensitive(has_pages)
+        self._btn_copy_clip.set_sensitive(has_pages)
         self._btn_del_page.set_sensitive(has_pages)
         self._btn_clear_all.set_sensitive(has_pages)
         self._btn_save_pdf.set_sensitive(has_pages)
         self._btn_save_png.set_sensitive(has_pages)
         self._btn_save_jpg.set_sensitive(has_pages)
         self._btn_copy.set_sensitive(has_pages)
+
+        self._syncing_clean_btn = True
+        self._btn_clean.set_active(bool(has_pages and self._pages[self._current_index].enhanced))
+        self._syncing_clean_btn = False
 
         if not has_pages:
             self._page_lbl.set_text(tr("scan.no_page"))
@@ -1119,19 +1491,32 @@ class ScanPage(Gtk.Box):
             return
         dest = Path(raw_path)
         pages_copy = list(self._pages)
-        use_ocr = bool(self._switch_ocr.get_visible() and self._switch_ocr.get_active())
+        pdf_preset, use_ocr = self._pending_pdf_opts
         lang = get_language()
 
         def worker() -> None:
             try:
                 if fmt == "PDF":
                     out = dest if dest.suffix.lower() == ".pdf" else dest.with_suffix(".pdf")
-                    export_pages_pdf(pages_copy, out, enable_ocr=use_ocr, ui_lang=lang)
-                    msg = tr("scan.toast_pdf_saved", name=out.name)
+                    export_pages_pdf(
+                        pages_copy,
+                        out,
+                        enable_ocr=use_ocr,
+                        ui_lang=lang,
+                        pdf_preset=pdf_preset,
+                    )
+                    size_str = format_file_size(out.stat().st_size)
+                    msg = tr("scan.toast_pdf_saved_size", name=out.name, size=size_str)
+                    folder_uri = out.parent.as_uri()
                 else:
                     saved = export_pages_images(pages_copy, dest, fmt=fmt)
                     msg = tr("scan.toast_images_saved", count=len(saved), name=saved[0].name)
-                GLib.idle_add(self._on_toast, msg)
+                    folder_uri = saved[0].parent.as_uri()
+
+                def open_folder() -> None:
+                    Gio.AppInfo.launch_default_for_uri(folder_uri, None)
+
+                GLib.idle_add(self._on_toast, msg, tr("toast.open_folder"), open_folder)
             except Exception as exc:
                 GLib.idle_add(self._on_error, tr("scan.toast_save_error", error=exc))
 
